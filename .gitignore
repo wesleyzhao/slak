@@ -1,0 +1,24 @@
+# Local binaries and build outputs
+/inbox
+/slak
+/dist/
+/out/
+*.exe
+*.zip
+
+# Instance state, backups, and credentials
+*.db
+*.db-*
+*.sqlite*
+*.snapshot
+*.key
+*.pem
+*.p12
+*.cursor
+*.cookie
+*.cookies
+.env
+.env.*
+/state/
+/secrets/
+/credentials/

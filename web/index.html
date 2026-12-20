@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light"><title>Agent Inbox · General</title>
+<link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+</head>
+<body>
+<div id="shell" hidden>
+<aside>
+  <div class="brand"><span class="logo"><i></i><i></i><i></i></span>Agent Inbox</div>
+  <div class="label navtitle">Workspace</div>
+  <nav aria-label="Workspace">
+    <button data-action="chat" aria-current="page"><svg viewBox="0 0 24 24"><path d="M4 5h16v12H9l-5 4zM8 9h8M8 13h5"/></svg>Chat</button>
+    <button data-action="threads"><svg viewBox="0 0 24 24"><path d="M3 4h14v10H8l-5 4zM10 17h7l4 3V8"/></svg>Threads<span id="threadDot"></span></button>
+    <button data-action="inbox"><svg viewBox="0 0 24 24"><path d="M3 14 7 5h10l4 9v5H3zM3 14h5l2 2h4l2-2h5"/></svg>Inbox<span id="count"></span></button>
+    <button data-action="agents"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 7V3M9 13v1M15 13v1"/></svg>Agents</button>
+  </nav>
+  <div class="foot"><div class="label">Private on this device</div><p>One room · Local data</p><button data-action="logout">Lock workspace</button></div>
+</aside>
+<main>
+  <header><div><div class="label">Project room</div><h1>General</h1></div><div class="row"><button class="text" data-action="lab">Demo</button><span id="status" role="status">Connecting</span></div></header>
+  <div id="chat" class="scroll" aria-live="polite"></div>
+  <div id="latest" hidden><button class="secondary" data-action="newest">Jump to latest ↓</button></div>
+  <div id="compose"></div>
+</main>
+<section id="panel" aria-label="Details">
+  <header><button class="back" data-action="chat" aria-label="Back to room">‹</button><h2 id="heading">Threads</h2><button id="toLab" data-action="chat" aria-label="Close panel">×</button></header>
+  <div id="details" class="scroll"></div><div id="reply"></div>
+</section>
+</div>
+<div id="gate"><span class="logo"><i></i><i></i><i></i></span><h1>Agent Inbox</h1><p id="gateText">Connecting to your local workspace…</p></div>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog"><form id="modal"><div id="fields"></div><div class="actions"><button type="button" data-action="cancel">Cancel</button><button type="submit" class="primary" id="confirm">Confirm</button></div></form></dialog>
+<noscript>Enable JavaScript to open this workspace.</noscript>
+</body>
+</html>
