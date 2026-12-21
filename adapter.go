@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// A separate process: no DB access, browser, model, or authority to execute
-// instructions. A narrow keyword check makes retries cheap and reproducible.
+// The CLI uses HTTP only. An operator drives -chat. The opt-in -fixture
+// client claims its assignments and checks keywords without running a model.
 type adapter struct {
 	base, token, channel string
 	http                 *http.Client

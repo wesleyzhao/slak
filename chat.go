@@ -146,8 +146,8 @@ func (c *adapter) follow(p checkpoint, path string) error {
 	}
 }
 
-// Only one uncertain write is kept in memory. Retries retain all three
-// parts of the receipt lookup: endpoint, byte-for-byte body and key.
+// A receipt belongs to an actor and key. Keep the one pending write in
+// memory so its path and exact body still match the fingerprint on retry.
 type pendingSend struct {
 	path, key string
 	body      []byte

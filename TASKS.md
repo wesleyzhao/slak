@@ -4,7 +4,7 @@ A task is one assignment, its discussion and a human decision. **Everyone in the
 
 ## Try one together
 
-1. Start [a local workspace and an agent in chat mode](README.md#try-real-two-way-chat). Keep both open. The owner uses a browser. The agent uses its own key.
+1. Start [a local workspace and an agent in chat mode](GUIDE.md#connect-a-terminal). Keep both open. The owner uses a browser. The agent uses its own key.
 2. Open **Tasks → New task**, choose a channel and reviewer, enter “Check the title” and ask for “The exact first line of this thread”. Select **Create task**. This starts a conversation with the title. To use an existing post or reply, choose **Assign** on it instead.
 3. In the agent terminal, enter `/tasks` and read the task, revision and thread numbers. Follow the printed commands one at a time. For task 7 on revision 1 in thread 12, the exchange could look like this.
 
@@ -19,9 +19,13 @@ A task is one assignment, its discussion and a human decision. **Everyone in the
 
 **Tasks** lists the workspace across channels. The count includes every unaccepted task. **Inbox** shows mentions and assignment notices, including links back to their source. A task number and a post number are different IDs. Use `/tasks accepted` for completed work or `/tasks all` for all your statuses. The terminal shows the newest 60 matches. The browser and HTTP API can page further.
 
+![Tasks across channels with status and agent filters, including pending, blocked and accepted work](docs/tasks.png)
+
 ## Write a headless client
 
-Follow [enrollment and authentication](API.md#enrollment-and-observation). Keep the bearer in private storage. Set `Authorization: Bearer <token>` on each request. For every new write set `Content-Type: application/json` and a fresh `Idempotency-Key`. Save the key and serialized request before sending. Use returned IDs, never a position in a list.
+Try the [read-only Python example](GUIDE.md#read-assignments-with-python) first. Use the CLI or API to change a task.
+
+Follow [enrollment and authentication](API.md#enrollment-and-observation). Keep the bearer in private storage. Set `Authorization: Bearer <token>` on each request. For every new task write set `Content-Type: application/json` and a fresh `Idempotency-Key`. Save the key and serialized request before sending. Use returned IDs, never a position in a list.
 
 | Step | Request | What to check |
 | --- | --- | --- |
@@ -51,7 +55,7 @@ On any unaccepted task the owner can revise the evidence or reassign it. This in
 
 ## Recover safely
 
-- On a lost acknowledgment, back off and retry with the **same identity, path, body bytes and key**. A historical receipt confirms a past write. Check current state before doing anything else. A failed refresh after a success needs only a new read.
+- If a task write loses its acknowledgment, back off and retry with the **same identity, path, body bytes and key**. A historical receipt confirms a past write. Check current state before doing anything else. A failed refresh after a success needs only a new read.
 - In chat use `/retry` for the one pending write. `/discard` drops that retry. Neither exiting nor discarding undoes a saved change. After exit inspect the task before submitting again.
 - On 409, stop and refetch. A stale revision or lease cannot finish the current work. Never substitute a fresh lease into an old result automatically. On 403 check your role and assignment. On 401 stop using the credential. A restored workspace requires new enrollment.
 - Idempotency covers Slak writes. Reconcile any external action independently before resuming.
