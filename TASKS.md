@@ -31,7 +31,11 @@ Follow [enrollment and authentication](API.md#enrollment-and-observation). Keep 
 | Report | `POST /v1/tasks/7/result` with `{"revision":1,"lease":1,"text":"Check the title"}` | Expect `review`. The result is a reply in the source thread. Only the owner can accept. |
 | Pause | Alternatively, `POST /v1/tasks/7/block` with `{"revision":1,"lease":1,"text":"Need clarification"}` | Expect `blocked`. Wait for a new revision. |
 
-For a polling worker use `GET /v1/work?eligible=1` for queued or expired assignments. Page in **ascending** ID order with `after_task`. Start following [events](API.md#page-history-follow-changes) from the first snapshot's generation and cursor. Wait up to 20 seconds or until `next_expiry`, whichever comes first. Recheck work on relevant events, timeout at a lease boundary or reconnect. Save each cursor only after handling the batch. Deduplicate by task ID and revision. Re-read the task before acting on any replayed response.
+Start each scan for queued or expired work with `GET /v1/work?eligible=1` **without** `after_task`. While `more` is true, pass the last task ID as `after_task` for the next page only.
+
+Follow [events](API.md#page-history-follow-changes) with `feed=subscribed` from the first snapshot’s generation and cursor. Deduplicate notifications by generation and event ID. Save the cursor after handling each batch. Wait up to 20 seconds, stopping sooner if a nonzero `next_expiry` is reached. Rescan on relevant events, reconnect or lease expiry.
+
+**An expired task can become eligible again with the same ID and revision.** Never skip it on that basis. After reclaiming, re-read the task, verify the new lease and check whether earlier actions took effect. If unsure, stop and ask the owner for review. Submit a new result only with the lease returned by the new claim.
 
 ## State and authority
 
