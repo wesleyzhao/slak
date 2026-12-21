@@ -4,9 +4,9 @@ const incoming = new URLSearchParams(location.hash.slice(1)).get('token');
 history.replaceState(null, '', location.pathname);
 let token = incoming || sessionStorage.getItem('owner');
 if (incoming) sessionStorage.setItem('owner', incoming);
-let state, view='chat', root=0, pending=false, toastTimer, modalAction;
+let state, view='chat', root=0, pending=null, toastTimer, modalAction;
 const retries=new Map();
-let local={drafts:{},outbox:{},seen:0,thread:0};
+let local={drafts:{},outbox:{},unread:{},thread:0};
 const pages={room:[],replies:[],threads:[],tasks:[],detail:[]};
 const before=k=>pages[k].at(-1)||0;
 let generation='',navigation=0;
@@ -57,6 +57,7 @@ async function api(path,data,idempotencyKey){
   if(r.status<500)retries.delete(fingerprint);
   const error=new Error(payload.error.replaceAll('_',' '));error.status=r.status;throw error;
  }
+ if(data&&pending)pending.saved=true;
  retries.delete(fingerprint);return payload;
 }
 async function refresh(){
@@ -71,34 +72,70 @@ async function refresh(){
   let prior;
   try{prior=JSON.parse(sessionStorage.getItem('workspace'))}catch{}
   if(prior?.generation===generation){
-   local=prior;
+   local={...local,...prior};
+   local.cursor??=next.cursor;
    if(local.thread){
     root=local.thread;view='thread';navigation++;
     try{await refresh();return}catch{root=0;view='chat';local.thread=0;navigation++}
    }
-  }else{local.seen=next.latest_reply;remember()}
+  }else{local.cursor=next.cursor;remember()}
  }
  state=next;
- if(view==='threads'||(view==='thread'&&state.detail?.root.last_reply===state.latest_reply)){
-  if(local.seen!==state.latest_reply){local.seen=state.latest_reply;remember()}
- }
  $('shell').hidden=false;$('gate').hidden=true;live(true);render();
 }
+// A state snapshot can overtake the event stream. Track the last applied
+// batch independently so navigating or sending cannot swallow another reply.
+function applyBatch(batch){
+ for(const m of batch.messages){
+  if(m.parent&&m.author!==state.me)local.unread[m.parent]=m.id;
+ }
+ local.cursor=batch.cursor;
+ remember();
+}
+function activity(){
+ if(!state)return;
+ const latest=(view==='threads'&&!before('threads'))||(view==='thread'&&!before('replies'));
+ if(latest&&!document.hidden&&!$('dialog').open&&Object.keys(local.unread).length){
+  const panel=$('details').getBoundingClientRect();
+  let changed=false;
+  for(const el of $('details').querySelectorAll('[data-read]')){
+   const id=el.dataset.root;
+   if(!local.unread[id]||Number(el.dataset.read)<local.unread[id])continue;
+   const r=el.getBoundingClientRect();
+   if(r.height&&r.bottom>panel.top&&r.top<panel.bottom){
+    delete local.unread[id];changed=true;
+   }
+  }
+  if(changed)remember();
+ }
+ $('threadDot').textContent=Object.keys(local.unread).length?'•':'';
+}
+document.addEventListener('visibilitychange',activity);
+$('details').addEventListener('scroll',activity);
+$('dialog').addEventListener('close',activity);
+window.addEventListener('resize',activity);
 async function follow(){
  if(!token){gate('Open the private link printed by the server to unlock this workspace.');return}
+ let delay=0;
  while(token){
   try{
-   if(!state)await refresh();
+   if(!state||delay)await refresh();
    if(!token)return;
    if(!state)continue;
-   const event=await api('events?generation='+state.generation+'&after='+state.cursor+'&wait=20');
-   live(true);
-   if(event.cursor>state.cursor||[...state.tasks,...(state.detail?.tasks||[])].some(t=>t.state==='claimed'&&t.expiry>state.now&&t.expiry<=event.now))await refresh();
+   const batch=await api('events?generation='+state.generation+'&after='+local.cursor+'&wait=20&include=messages');
+   delay=0;live(true);
+   if(batch.cursor>local.cursor)applyBatch(batch);
+   // A foreground action already refreshes its own view. Recheck the
+   // cursor afterwards in case another write landed during its read.
+   if(pending)await pending.done;
+   if(!token)return;
+   if(batch.cursor>state.cursor||[...state.tasks,...(state.detail?.tasks||[])].some(t=>t.state==='claimed'&&t.expiry>state.now&&t.expiry<=batch.now))await refresh();
+   else activity();
   }catch(err){
    if(!token)return;
    live(false);if(!state)gate('Waiting for the local server…');
-   await new Promise(resolve=>setTimeout(resolve,1200));
-   try{await refresh()}catch{}
+   delay=Math.min(8000,delay*2||600);
+   await new Promise(resolve=>setTimeout(resolve,delay+Math.random()*300));
   }
  }
 }
@@ -118,7 +155,7 @@ function pager(k,rows,more,name,down=false){
  return next||prev?`<div class="row space pager">${next}${prev}</div>`:'';
 }
 function threadRow(t){
- return `<button class="threadItem" data-action="thread" data-id="${t.id}"><span class="threadTitle">${esc(t.text)}</span><span class="meta">${esc(t.name)} · ${new Date(t.at*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</span><span class="previewText">${esc(t.preview)}</span></button>`;
+ return `<button class="threadItem" data-action="thread" data-id="${t.id}"><span class="threadTitle">${esc(t.text)}</span><span class="meta">${esc(t.name)} · ${new Date(t.at*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</span><span class="previewText" data-root="${t.id}" data-read="${t.last_reply}">${esc(t.preview)}</span></button>`;
 }
 function post(m,inThread=false){
  const author=agent(m.author);
@@ -134,8 +171,8 @@ function post(m,inThread=false){
  const info=author.role==='demo'?'Simulated':author.role==='agent'?'Agent':'';
  const label=replies?replies+(replies===1?' reply':' replies'):'Reply';
  return `<article class="post"><div class="avatar ${author.role}">${esc(author.name[0].toUpperCase())}</div><div>
- <div class="by"><b>${esc(author.name)}</b>${info?'<span class="meta">'+info+'</span>':''}<time>${new Date(m.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</time>${stamp}</div>
- <p class="body">${esc(m.text)}</p>
+ <div class="by"><b>${esc(author.name)}</b>${info?'<span class="meta">'+info+'</span>':''}<span class="meta">#${m.id}</span><time>${new Date(m.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</time>${stamp}</div>
+ <p class="body" data-root="${m.parent}" data-read="${m.id}">${esc(m.text)}</p>
  <div class="row">${inThread?'':button('thread',label,'text',m.id)}${button('assign','Assign','text',m.id)}
  ${tasks.map(t=>button('thread',statuses[t.state],'badge '+t.state,m.id)).join('')}</div></div></article>`;
 }
@@ -169,7 +206,7 @@ function card(t,inThread){
  <div class="evidence">${esc(t.evidence)}</div>
  ${old?'<details><summary>Earlier evidence</summary>'+old+'</details>':''}
  ${stale?'<p class="small"><span class="badge warn">A rejected</span> Old evidence cannot clear B.</p>':''}
- ${t.result&&inThread?'<div class="by"><b>'+esc(agent(t.agent).name)+'</b><span class="meta">Result · v'+t.revision+'</span></div><p class="body">'+esc(t.result_text)+'</p>':''}
+ ${t.result&&inThread?'<div class="by"><b>'+esc(agent(t.agent).name)+'</b><span class="meta">Result · v'+t.revision+'</span></div><p class="body" data-root="'+t.root+'" data-read="'+t.result+'">'+esc(t.result_text)+'</p>':''}
  ${t.state==='accepted'?'<p class="small">Accepted by you · v'+t.revision+'</p>':''}
  ${next?'<div class="actions">'+next+'</div>':''}</div>`;
 }
@@ -195,7 +232,6 @@ function render(){
  });
  const n=state.open_count;
  $('count').textContent=n||'';
- $('threadDot').textContent=local.seen<state.latest_reply?'•':'';
  const d=demo(),roots=state.roots;
  const roomContent=pager('room',roots,state.more,'messages')+
   (!roots.length?`<div class="hero"><div class="label">Your project room</div><h2>Start a conversation</h2><p>Post a message below. Reply in a thread, or invite a local agent from Agents. Chat never assigns work on its own.</p>${button('start','Start demo →','secondary')}</div>`:'')+roots.map(m=>post(m)).join('');
@@ -232,6 +268,7 @@ function render(){
   if($('reply').querySelector('form')?.dataset.parent!==String(root))$('reply').innerHTML=composer(root);
   updateOutbox(root);
  }
+ activity();
 }
 async function show(where,id){
  clearTimeout(toastTimer);$('toast').hidden=true;
@@ -262,21 +299,43 @@ function assign(id,t){
   const payload={agent:Number(data.agent),evidence:data.evidence};
   if(t)await api('tasks/'+t.id+'/revise',{...payload,revision:t.revision});
   else await api('tasks',{...payload,message:id,brief:data.brief});
-  await show('thread',source.id);
+  return ()=>show('thread',source.id);
  });
 }
-async function perform(fn){
+function perform(fn){
  if(pending)return;
- pending=true;
- try{await fn()}catch(err){
-  const msg=err instanceof TypeError||err.name==='TimeoutError'?'Not confirmed. Retry the same action when connected.':err.message;
-  if($('dialog').open)$('formError').textContent=msg;else toast(msg);
-  if(token)try{await refresh()}catch{live(false)}
- }finally{pending=false}
+ const action=pending={saved:false};
+ $('shell').setAttribute('aria-busy','true');
+ action.done=Promise.resolve().then(fn).catch(async err=>{
+  if(!token)return;
+  const uncertain=err instanceof TypeError||err.name==='TimeoutError'||err instanceof SyntaxError;
+  const message=action.saved?'Saved. Reconnecting to update this view…':
+   uncertain?'Could not confirm. Try again when connected.':err.message;
+  if(action.saved){live(false);toast(message)}
+  else if($('dialog').open)$('formError').textContent=message;
+  else toast(message);
+  // After a successful POST only retry the read, never reopen a submit form.
+  try{await refresh()}catch{live(false)}
+ }).finally(()=>{pending=null;$('shell').setAttribute('aria-busy','false')});
+}
+function enrollment(name){
+ const label=name.toLowerCase().replace(/[^a-z0-9-]/g,'-');
+ const key='.slak-'+label+'-'+crypto.randomUUID().slice(0,8)+'.key';
+ return './inbox -agent '+location.origin+' -key "$HOME/'+key+'" -chat';
+}
+async function copyCommand(b){
+ const el=$('command');
+ try{await navigator.clipboard.writeText(el.textContent);b.textContent='Copied'}
+ catch{
+  const range=document.createRange();range.selectNodeContents(el);
+  const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+  b.textContent='Selected · copy manually';
+ }
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('button[data-action]');if(!b||pending)return;
  const a=b.dataset.action,id=Number(b.dataset.id);
+ if(a==='copyCommand'){copyCommand(b);return}
  if(a==='logout'){lock();return}
  if(a==='cancel'){$('dialog').close();return}
  if(['chat','thread','agents','inbox','lab','threads'].includes(a)){perform(()=>show(a,id));return}
@@ -295,7 +354,10 @@ document.addEventListener('click',e=>{
  if(a==='invite'){
   modal('Invite an agent','<label>Agent name<input name="name" required maxlength="32" placeholder="Reviewer"></label><p class="small">Local access to all room history. This one-use code expires in 10 minutes. Issuing a second code for the same name replaces the first.</p>','Create code',async data=>{
    const res=await api('invites',{name:data.name});
-   modal('One-time invite','<p class="small">Only give this code to your local adapter. Never paste it into chat.</p><label>Invite code<input readonly value="'+esc(res.invite)+'"></label><p class="small">POST the code as invite to /v1/join. Keep the returned bearer token private.</p>','Done',async()=>{});
+   modal('Connect '+res.name,`<p class="small">Run this in a private terminal in the Slak folder. Keep the command to reconnect.</p>
+    <code id="command">${esc(enrollment(res.name))}</code>${button('copyCommand','Copy command','secondary')}
+    <label>One-use invite code<input readonly value="${esc(res.invite)}"></label>
+    <p class="small">Enter the code only at the prompt. It expires in 10 minutes. Keep your terminal private.</p>`,'Done',async()=>{});
   });return
  }
  if(a==='revoke'){
@@ -316,8 +378,13 @@ $('dialog').addEventListener('close',()=>{$('fields').innerHTML='';modalAction=n
 document.addEventListener('submit',e=>{
  e.preventDefault();const form=e.target;
  if(form.id==='modal'){
-  perform(async()=>{const action=modalAction;await action(Object.fromEntries(new FormData(form)));
-   if(modalAction===action)$('dialog').close();await refresh()});return
+  perform(async()=>{
+   const action=modalAction;
+   const navigate=await action(Object.fromEntries(new FormData(form)));
+   if(modalAction===action)$('dialog').close();
+   if(navigate)await navigate();
+   else if(pending.saved)await refresh();
+  });return
  }
  if(!form.classList.contains('composer'))return;
  const parent=Number(form.dataset.parent),text=form.elements.text.value;

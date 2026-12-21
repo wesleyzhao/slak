@@ -22,7 +22,7 @@ type adapter struct {
 	http        *http.Client
 }
 
-var errOffline = errors.New("server unavailable; check the room before retrying a send")
+var errOffline = errors.New("server unavailable")
 
 type response struct {
 	NextExpiry int64 `json:"next_expiry"`
@@ -33,7 +33,7 @@ type response struct {
 	}
 	More                     bool
 	Error, Token, Generation string
-	Messages                 []lineMessage
+	Roots, Messages          []lineMessage
 	Root                     lineMessage
 	ID                       int64
 	Cursor, Me, Now, Lease   int64
@@ -44,13 +44,22 @@ type response struct {
 }
 
 func (c *adapter) call(path string, body object) (response, error) {
-	method := "GET"
-	var b []byte
-	if body != nil {
-		method = "POST"
-		b, _ = json.Marshal(body)
+	if body == nil {
+		return c.request(path, nil, "")
 	}
-	key := secret()
+	b, err := json.Marshal(body)
+	if err != nil {
+		return response{}, err
+	}
+	return c.request(path, b, secret())
+}
+
+// The caller retains the exact bytes and key across an uncertain send.
+func (c *adapter) request(path string, b []byte, key string) (response, error) {
+	method := "GET"
+	if b != nil {
+		method = "POST"
+	}
 	for i := 0; i < 3; i++ {
 		if i > 0 {
 			time.Sleep(time.Second)
@@ -62,7 +71,7 @@ func (c *adapter) call(path string, body object) (response, error) {
 		if c.token != "" {
 			req.Header.Set("Authorization", "Bearer "+c.token)
 		}
-		if body != nil {
+		if b != nil {
 			req.Header.Set("Idempotency-Key", key)
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -82,7 +91,7 @@ func (c *adapter) call(path string, body object) (response, error) {
 			}
 			continue
 		}
-		if res.StatusCode == 409 {
+		if res.StatusCode == 409 && strings.HasPrefix(path, "tasks/") {
 			fmt.Printf("HTTP 409 · %s. Refreshing current work.\n", v.Error)
 			return v, nil
 		}
@@ -106,7 +115,7 @@ func runAdapter(raw, keyfile string, pause, chat bool) error {
 	stdin := bufio.NewReader(os.Stdin)
 	info, e := os.Lstat(keyfile)
 	if os.IsNotExist(e) {
-		fmt.Print("One-use invite (private terminal only): ")
+		fmt.Print("One-use invite (visible, private terminal only): ")
 		line, e := stdin.ReadString('\n')
 		if e != nil && !(e == io.EOF && len(line) > 0) {
 			return errors.New("invite required")
@@ -125,8 +134,7 @@ func runAdapter(raw, keyfile string, pause, chat bool) error {
 			return errors.New("join failed")
 		}
 		_, e = f.WriteString(reply.Token)
-		ce := f.Close()
-		if e != nil || ce != nil {
+		if errors.Join(e, f.Sync(), f.Close()) != nil {
 			return errors.New("token not saved, revoke this agent and issue a new name")
 		}
 		c.token = reply.Token
@@ -186,21 +194,31 @@ func runAdapter(raw, keyfile string, pause, chat bool) error {
 		if !found {
 			// An idle cursor is cheap. Only refresh the pending queue on a change
 			// or after the earliest outstanding lease expires.
+			now := s.Now
 			for {
-				ev, e := c.call(fmt.Sprintf("events?after=%d&generation=%s&wait=20", s.Cursor, url.QueryEscape(s.Generation)), nil)
+				wait := leaseWait(now, s.NextExpiry)
+				ev, e := c.call(fmt.Sprintf("events?after=%d&generation=%s&wait=%d", s.Cursor, url.QueryEscape(s.Generation), wait), nil)
 				if e != nil {
 					return e
 				}
 				if ev.Error != "" || ev.Cursor != s.Cursor {
 					break
 				}
-				if s.NextExpiry > 0 && ev.Now >= s.NextExpiry {
+				now = ev.Now
+				if s.NextExpiry > 0 && now >= s.NextExpiry {
 					break
 				}
 			}
 		}
 	}
 }
+func leaseWait(now, expiry int64) int64 {
+	if expiry == 0 {
+		return 20
+	}
+	return max(0, min(20, expiry-now))
+}
+
 func fixture(evidence string) string {
 	lower := strings.ToLower(evidence)
 	if strings.Contains(lower, "restart") && strings.Contains(lower, "one handoff") {

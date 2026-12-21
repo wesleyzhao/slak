@@ -9,6 +9,7 @@
 # Instance state, backups, and credentials
 *.db
 *.db-*
+*.owner
 *.sqlite*
 *.snapshot
 *.key

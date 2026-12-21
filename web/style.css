@@ -135,3 +135,4 @@ summary{cursor:pointer;color:var(--brand);font-size:13px;padding:6px 0}
  main header h1{font-size:19px}
  .row.pending{gap:3px}
 }
+#command{display:block;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--paper);border-radius:9px;padding:12px;margin:12px 0;font-size:13px;user-select:all}
