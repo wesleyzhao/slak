@@ -6,8 +6,12 @@ let token = incoming || sessionStorage.getItem('owner');
 if (incoming) sessionStorage.setItem('owner', incoming);
 let state, view='chat', root=0, pending=null, toastTimer, modalAction;
 const retries=new Map();
-let local={drafts:{},outbox:{},unread:{},thread:0};
-const pages={room:[],replies:[],threads:[],tasks:[],detail:[]};
+let local={drafts:{},outbox:{},unread:{},newRoots:{},mentions:{},thread:0,channel:'general'};
+let poll;
+// Reply IDs are global. Keep the old general key and use distinct keys for
+// other top-level composers, including when an unconfirmed send is restored.
+const draftKey=(id,name=local.channel)=>Number(id)||(name==='general'?0:'#'+name);
+const pages={room:[],replies:[],threads:[],tasks:[],detail:[],inbox:[]};
 const before=k=>pages[k].at(-1)||0;
 let generation='',navigation=0;
 function remember(){
@@ -17,7 +21,7 @@ function remember(){
 }
 function clearSession(){sessionStorage.removeItem('owner');sessionStorage.removeItem('workspace')}
 function currentPage(){
- const q=new URLSearchParams({room:1,before:before('room'),task_before:before('tasks')});
+ const q=new URLSearchParams({room:1,before:before('room'),task_before:before('tasks'),channel:local.channel,inbox_before:before('inbox')});
  if(view==='thread'){q.set('thread',root);q.set('reply_before',before('replies'));q.set('detail_before',before('detail'))}
  if(view==='threads'||view==='chat')q.set('threads_before',before('threads'));
  return 'state?'+q;
@@ -42,9 +46,10 @@ function live(on){
  $('shell').classList.toggle('offline',!on);
  $('status').textContent=on?'Live':'Reconnecting';$('status').classList.toggle('live',on);
 }
-async function api(path,data,idempotencyKey){
+async function api(path,data,idempotencyKey,signal){
  const headers={Authorization:'Bearer '+token};
  const opts={headers,cache:'no-store',signal:AbortSignal.timeout(path.startsWith('events')?30000:10000)};
+ if(signal&&AbortSignal.any)opts.signal=AbortSignal.any([signal,opts.signal]);
  const body=JSON.stringify(data), fingerprint=path+':'+body;
  if(data){
   opts.method='POST';opts.body=body;headers['Content-Type']='application/json';
@@ -74,9 +79,16 @@ async function refresh(){
   if(prior?.generation===generation){
    local={...local,...prior};
    local.cursor??=next.cursor;
-   if(local.thread){
-    root=local.thread;view='thread';navigation++;
-    try{await refresh();return}catch{root=0;view='chat';local.thread=0;navigation++}
+   for(const [id,reply] of Object.entries(local.unread)){
+    if(typeof reply==='number')local.unread[id]={channel:'general',id:reply};
+   }
+   if(!next.channels.some(c=>c.name===local.channel))local.channel='general';
+   if(local.thread||local.channel!=='general'){
+    root=local.thread;view=root?'thread':'chat';navigation++;
+    try{await refresh();return}catch(err){
+     if(err.status!==404)throw err;
+     root=0;view='chat';local.thread=0;local.channel='general';navigation++;remember();
+    }
    }
   }else{local.cursor=next.cursor;remember()}
  }
@@ -85,30 +97,66 @@ async function refresh(){
 }
 // A state snapshot can overtake the event stream. Track the last applied
 // batch independently so navigating or sending cannot swallow another reply.
+function clearChannelActivity(name){
+ delete local.newRoots['#'+name];
+ for(const [id,v] of Object.entries(local.unread))if(v.channel===name)delete local.unread[id];
+}
 function applyBatch(batch){
  for(const m of batch.messages){
-  if(m.parent&&m.author!==state.me)local.unread[m.parent]=m.id;
+  if(m.author===state.me)continue;
+  if(m.channel!==local.channel&&!state.channels.some(c=>c.name===m.channel&&c.subscribed))continue;
+  if(m.parent)local.unread[m.parent]={channel:m.channel,id:m.id};
+  else local.newRoots['#'+m.channel]=m.id;
+ }
+ for(const item of batch.inbox){
+  if(item.kind==='mention')local.mentions[item.id]=true;
  }
  local.cursor=batch.cursor;
  remember();
 }
 function activity(){
- if(!state)return;
+ if(!state||state.channel!==local.channel)return;
+ const name=local.channel;
  const latest=(view==='threads'&&!before('threads'))||(view==='thread'&&!before('replies'));
- if(latest&&!document.hidden&&!$('dialog').open&&Object.keys(local.unread).length){
-  const panel=$('details').getBoundingClientRect();
+ if(!document.hidden&&!$('dialog').open){
   let changed=false;
-  for(const el of $('details').querySelectorAll('[data-read]')){
-   const id=el.dataset.root;
-   if(!local.unread[id]||Number(el.dataset.read)<local.unread[id])continue;
-   const r=el.getBoundingClientRect();
-   if(r.height&&r.bottom>panel.top&&r.top<panel.bottom){
-    delete local.unread[id];changed=true;
+  const visible=(panel,el)=>{
+   const p=panel.getBoundingClientRect(),r=el.getBoundingClientRect();
+   return r.height&&r.bottom>p.top&&r.top<p.bottom;
+  };
+  const rootID=local.newRoots['#'+name];
+  if(rootID&&!before('room')){
+   const post=$('chat').querySelector('[data-read="'+rootID+'"]');
+   if(post&&visible($('chat'),post)){delete local.newRoots['#'+name];changed=true}
+  }
+  if(latest&&Object.keys(local.unread).length){
+   for(const el of $('details').querySelectorAll('[data-read]')){
+    const id=el.dataset.root;
+    if(!local.unread[id]||Number(el.dataset.read)<local.unread[id].id)continue;
+    if(visible($('details'),el)){delete local.unread[id];changed=true}
+   }
+  }
+  if(view==='inbox'&&Object.keys(local.mentions).length){
+   for(const el of $('details').querySelectorAll('[data-event]')){
+    if(local.mentions[el.dataset.event]&&visible($('details'),el)){
+     delete local.mentions[el.dataset.event];changed=true;
+    }
    }
   }
   if(changed)remember();
  }
- $('threadDot').textContent=Object.keys(local.unread).length?'•':'';
+ const activeThreads=new Set(Object.values(local.unread).map(reply=>reply.channel));
+ $('threadDot').textContent=activeThreads.has(name)?'•':'';
+ $('count').textContent=String(state.open_count||'')+(Object.keys(local.mentions).length?' •':'');
+ const select=$('channel');
+ let elsewhere=0;
+ for(const option of select.options){
+  const dot=activeThreads.has(option.value)||local.newRoots['#'+option.value];
+  if(dot&&option.value!==name)elsewhere++;
+  const label='#'+option.value+(dot?' •':'');
+  if(option.textContent!==label)option.textContent=label;
+ }
+ $('elsewhere').textContent=elsewhere?elsewhere+' active':'';
 }
 document.addEventListener('visibilitychange',activity);
 $('details').addEventListener('scroll',activity);
@@ -122,17 +170,22 @@ async function follow(){
    if(!state||delay)await refresh();
    if(!token)return;
    if(!state)continue;
-   const batch=await api('events?generation='+state.generation+'&after='+local.cursor+'&wait=20&include=messages');
+   poll=new AbortController();
+   const path='events?generation='+state.generation+'&after='+local.cursor+'&wait=20&include=messages&feed=subscribed&channel='+encodeURIComponent(local.channel);
+   const batch=await api(path,null,null,poll.signal);
+   if(poll.signal.aborted)continue;
    delay=0;live(true);
    if(batch.cursor>local.cursor)applyBatch(batch);
    // A foreground action already refreshes its own view. Recheck the
    // cursor afterwards in case another write landed during its read.
    if(pending)await pending.done;
    if(!token)return;
-   if(batch.cursor>state.cursor||[...state.tasks,...(state.detail?.tasks||[])].some(t=>t.state==='claimed'&&t.expiry>state.now&&t.expiry<=batch.now))await refresh();
+   const relevant=batch.inbox.length||batch.events.some(e=>!e.channel||e.channel===local.channel||e.task);
+   if(state.channel!==local.channel||(relevant&&batch.cursor>state.cursor)||[...state.tasks,...(state.detail?.tasks||[])].some(t=>t.state==='claimed'&&t.expiry>state.now&&t.expiry<=batch.now))await refresh();
    else activity();
   }catch(err){
    if(!token)return;
+   if(err.name==='AbortError'&&poll?.signal.aborted)continue;
    live(false);if(!state)gate('Waiting for the local server…');
    delay=Math.min(8000,delay*2||600);
    await new Promise(resolve=>setTimeout(resolve,delay+Math.random()*300));
@@ -140,12 +193,12 @@ async function follow(){
  }
 }
 function composer(id){
- const name=id?'Reply in thread':'Message this room';
- return `<form class="composer" data-parent="${id}"><textarea rows="1" name="text" required maxlength="3000" aria-label="${name}" placeholder="${name}…">${esc(local.drafts[id]||'')}</textarea><button class="primary" type="submit">Send</button></form>`;
+ const name=id?'Reply in thread':'Message #'+local.channel;
+ return `<form class="composer" data-parent="${id}" data-channel="${esc(local.channel)}"><textarea rows="1" name="text" required maxlength="3000" aria-label="${name}" placeholder="${name}…">${esc(local.drafts[draftKey(id)]||'')}</textarea><button class="primary" type="submit">Send</button></form>`;
 }
 function updateOutbox(id){
  const el=document.querySelector('form[data-parent="'+id+'"]');if(!el)return;
- const q=local.outbox[id];
+ const q=local.outbox[draftKey(id)];
  el.previousElementSibling?.remove();
  if(q)el.insertAdjacentHTML('beforebegin',`<div class="row pending"><span class="small">Send unconfirmed</span>${button("retry","Retry","text",id)}${button("discard","Discard","text",id)}</div>`);
 }
@@ -176,6 +229,16 @@ function post(m,inThread=false){
  <div class="row">${inThread?'':button('thread',label,'text',m.id)}${button('assign','Assign','text',m.id)}
  ${tasks.map(t=>button('thread',statuses[t.state],'badge '+t.state,m.id)).join('')}</div></div></article>`;
 }
+function sourceLink(channel,id,label,message=0){
+ return `<button type="button" class="secondary" data-action="source" data-id="${id}" data-channel="${esc(channel)}" data-message="${message}">${esc(label)}</button>`;
+}
+function inboxRow(item){
+ const label=item.kind==='mention'?item.name+' mentioned you':'Assignment #'+item.task;
+ return `<div class="card activity" data-event="${item.id}">
+ <span class="meta">${esc(label)} · #${esc(item.channel)}</span>
+ <p class="previewText">${esc(item.text)}</p>
+ ${sourceLink(item.channel,item.root,'Open thread #'+item.root,item.message)}</div>`;
+}
 function lab(t){
  const step=!t?0:t.state==='accepted'?4:t.state==='review'?3:t.revision===2?2:1;
  const steps=[
@@ -185,7 +248,7 @@ function lab(t){
   ['Review the result','Only you can accept the work.']
  ];
  const trace=steps.map(([title,body],i)=>`<div class="flow ${step>i?'done':step===i?'current':''}"><b>${title}</b>${body}</div>`).join('');
- const act=step===1?button('revDemo','Replace with B','primary solo',t.id):step===2?button('connect','Reconnect Scout','primary solo',t.id):step===3?button('thread','Review in thread','primary solo',t.message):button('start',step===4?'Run a new demo':'Start handoff','primary solo');
+ const act=step===1?button('revDemo','Replace with B','primary solo',t.id):step===2?button('connect','Reconnect Scout','primary solo',t.id):step===3?sourceLink(t.channel,t.root,'Review in thread'):button('start',step===4?'Run a new demo':'Start handoff','primary solo');
  return `<div class="card"><div class="label">Guided demo · No AI calls</div><h3>${step===4?'One handoff, closed':'What if the work changes?'}</h3>
  <p class="small">Scout is a scripted reviewer. Each step writes to the same local database as real work.</p>
  <div>${trace}</div>${act}</div>`;
@@ -199,7 +262,7 @@ function card(t,inThread){
  if(t.demo&&t.state==='queued')next='<p class="small">Scout still holds A. Reconnect to test the version check.</p>'+button('connect','Reconnect Scout','primary solo',t.id);
  if(t.state==='review'&&inThread)next+=button('accept','Accept result','primary',t.id);
  if(!t.demo&&inThread&&t.state!=='accepted')next+=button('revise',t.state==='review'?'Request changes':'Revise','secondary',t.id);
- if(!inThread)next=button('thread','Open thread','secondary',t.root);
+ if(!inThread)next=sourceLink(t.channel,t.root,'Open thread in #'+t.channel);
  const status=t.demo&&t.state==='claimed'?'Paused':t.state==='claimed'&&t.expiry<=state.now?'Claim expired':statuses[t.state];
  return `<div class="card"><div class="row space"><span class="badge ${t.state}">${status}</span><span class="meta">#${t.id} · v${t.revision}</span></div>
  <h3>${esc(t.brief)}</h3><div class="small">${esc(agent(t.agent).name)}${t.demo?' · Simulated':''} · ${t.lease} claim${t.lease===1?'':'s'}</div>
@@ -211,9 +274,21 @@ function card(t,inThread){
  ${next?'<div class="actions">'+next+'</div>':''}</div>`;
 }
 function agentsPage(){
- return `<div class="card"><div class="label">Room access</div><h3>Connect a local agent</h3><p class="small">Every invited agent can read this entire room and reply. Only its assigned work can be claimed. Use synthetic data.</p>
+ return `<div class="card"><div class="label">Workspace access</div><h3>Connect a local agent</h3><p class="small">Every invited agent can read and reply in every channel. New agents subscribe to #general. Each agent can claim only its own assignments. Use synthetic data.</p>
  ${button('invite','Create invite','primary solo')}</div>`+
- state.agents.filter(a=>a.role!=='owner').map(a=>`<div class="card"><div class="row space"><h3>${esc(a.name)}</h3><span class="badge">${a.role==='demo'?'Simulated':a.revoked?'Revoked':'Enrolled'}</span></div><p class="small">${a.role==='demo'?'Built-in demo only. Runs when you advance a step.':a.revoked?'Access removed.':'Headless API · one shared room'}</p>${a.role==='agent'&&!a.revoked?button('revoke','Revoke access','danger',a.id):''}</div>`).join('')+button('logout','Lock workspace','secondary');
+ state.agents.filter(a=>a.role!=='owner').map(a=>`<div class="card"><div class="row space"><h3>${esc(a.name)}</h3><span class="badge">${a.role==='demo'?'Simulated':a.revoked?'Revoked':'Enrolled'}</span></div><p class="small">${a.role==='demo'?'Built-in demo only. Runs when you advance a step.':a.revoked?'Access removed.':'Headless API · workspace-wide access'}</p>${a.role==='agent'&&!a.revoked?button('revoke','Revoke access','danger',a.id):''}</div>`).join('')+button('logout','Lock workspace','secondary');
+}
+function channelHeader(){
+ const name=state.channel;
+ document.title='Slak · #'+name;
+ const select=$('channel');
+ if(select.length!==state.channels.length){
+  select.replaceChildren(...state.channels.map(c=>new Option('#'+c.name,c.name)));
+ }
+ select.value=name;
+ const subscribed=Boolean(state.channels.find(c=>c.name===name).subscribed);
+ $('subscription').setAttribute('aria-pressed',String(subscribed));
+ $('subscription').textContent=subscribed?'Unsubscribe':'Subscribe';
 }
 function render(){
  if(!state)return;
@@ -221,41 +296,46 @@ function render(){
  const atEnd=el=>el.scrollHeight-el.scrollTop-el.clientHeight<90;
  const wasLow=atEnd(chat),threadLow=atEnd(details);
  const oldTop=details.scrollTop;
- const scope=[view,root,before('replies'),before('threads'),before('tasks'),before('detail')].join('/');
+ channelHeader();
+ const scope=[state.channel,view,root,before('replies'),before('threads'),before('tasks'),before('detail'),before('inbox')].join('/');
  const reset=details.dataset.scope!==scope;
  details.dataset.scope=scope;
- const resetRoom=chat.dataset.page!==String(before('room'));
- chat.dataset.page=String(before('room'));
+ const roomPage=state.channel+'/'+before('room');
+ const resetRoom=chat.dataset.page!==roomPage;
+ chat.dataset.page=roomPage;
  $('shell').classList.toggle('view',view!=='chat');
  document.querySelectorAll('nav button').forEach(el=>{
   el.removeAttribute('aria-current');if(el.dataset.action===(['inbox','agents','threads'].includes(view)?view:'chat'))el.setAttribute('aria-current','page');
  });
  const n=state.open_count;
- $('count').textContent=n||'';
  const d=demo(),roots=state.roots;
  const roomContent=pager('room',roots,state.more,'messages')+
-  (!roots.length?`<div class="hero"><div class="label">Your project room</div><h2>Start a conversation</h2><p>Post a message below. Reply in a thread, or invite a local agent from Agents. Chat never assigns work on its own.</p>${button('start','Start demo →','secondary')}</div>`:'')+roots.map(m=>post(m)).join('');
+  (!roots.length?`<div class="hero"><div class="label">#${esc(state.channel)}</div><h2>Start a conversation</h2><p>Everyone in this workspace can read this channel. Invite an agent from Agents and mention them with @Reader or @{Full Name}. Only Assign starts a handoff.</p>${button('start','Start demo in #general →','secondary')}</div>`:'')+roots.map(m=>post(m)).join('');
  if(chat._prev!==roomContent){chat.innerHTML=roomContent;chat._prev=roomContent}
  if(resetRoom)chat.scrollTop=before('room')?0:chat.scrollHeight;
  else if(wasLow&&!before('room'))chat.scrollTop=chat.scrollHeight;
  $('latest').hidden=!before('room')&&atEnd(chat);
- if(!$('compose').children.length)$('compose').innerHTML=composer(0);
+ if($('compose').querySelector('form')?.dataset.channel!==state.channel)$('compose').innerHTML=composer(0);
  updateOutbox(0);
  let html='',title='Threads';
  if(view==='thread'&&state.detail){
-  title='Thread';
+  title='Thread · #'+state.channel;
   const {tasks,messages,root:first,more,more_tasks}=state.detail;
   html=post(first,true)+tasks.map(t=>card(t,true)).join('')+pager('detail',tasks,more_tasks,'tasks',true)+pager('replies',messages,more,'replies')+messages.filter(m=>!tasks.some(t=>t.result===m.id)).map(m=>post(m,true)).join('');
   if(before('replies'))html+=button('replyLatest','Latest replies','secondary');
  }else if(view==='inbox'){
   title='Inbox';
-  html='<p class="small">'+n+' open · All work by creation date</p>'+state.tasks.map(t=>card(t,false)).join('')+pager('tasks',state.tasks,state.more_tasks,'tasks',true);
-  if(!state.tasks.length)html='<p class="small">Nothing assigned yet. Assign a message in Chat or try the demo.</p>'+lab(d);
+  html='<p class="small">Mentions and assignments across all channels. Agents can mention you with @You.</p>'+
+   state.inbox.map(inboxRow).join('')+pager('inbox',state.inbox,state.more_inbox,'items',true)+
+   '<h3 class="sectionTitle">All work · '+n+' open</h3>'+state.tasks.map(t=>card(t,false)).join('')+
+   pager('tasks',state.tasks,state.more_tasks,'tasks',true);
+  if(!state.inbox.length&&!state.tasks.length)html+='<p class="small">Nothing assigned yet. Assign a message in Chat or try the demo in #general.</p>'+lab(d);
  }else if(view==='agents'){title='Agents';html=agentsPage()}
  else if(view==='lab'){title='Handoff lab';html=lab(d)+(d?card(d,false):'')}
  else if(view==='threads'||view==='chat'){
+  title='Threads · #'+state.channel;
   const list=state.threads||[];
-  html=list.length?list.map(threadRow).join('')+pager('threads',list,state.more_threads,'threads'):'<div class="card"><h3>Keep the room readable</h3><p class="small">Replies stay together here. Choose Reply under a message to open its thread.</p></div>';
+  html=list.length?list.map(threadRow).join('')+pager('threads',list,state.more_threads,'threads'):'<div class="card"><h3>Keep the channel readable</h3><p class="small">Replies stay together here. Choose Reply under a message to open its thread.</p></div>';
   if(!list.length)html+='<p class="small">Curious about handoffs?</p>'+button('lab','Try the reviewer demo','secondary');
  }
  $('heading').textContent=title;$('toLab').hidden=view==='chat';
@@ -270,8 +350,14 @@ function render(){
  }
  activity();
 }
-async function show(where,id){
+async function show(where,id,name=local.channel){
  clearTimeout(toastTimer);$('toast').hidden=true;
+ if(name!==local.channel){
+  if(!state.channels.some(c=>c.name===local.channel&&c.subscribed))clearChannelActivity(local.channel);
+  local.channel=name;
+  for(const k of Object.keys(pages))pages[k]=[];
+  poll?.abort();
+ }
  const target=id?thread(id):0;
  if(where==='thread'&&target!==root){pages.replies=[];pages.detail=[]}
  if(where==='threads'||where==='chat')pages.threads=[];
@@ -279,7 +365,24 @@ async function show(where,id){
  navigation++;
  await refresh();
 }
+async function openSource(name,id,message){
+ await show('thread',id,name);
+ if(!message)return;
+ // An old mention may be outside the most recent page of replies.
+ if(message!==id&&!state.detail.messages.some(m=>m.id===message)){
+  pages.replies=[message+1];navigation++;
+  await refresh();
+ }
+ $('details').querySelector('[data-read="'+message+'"]')?.scrollIntoView({block:'center'});
+}
+$('channel').addEventListener('change',e=>{
+ const name=e.target.value;
+ e.target.value=state.channel;
+ if(pending)return;
+ perform(()=>show('chat',0,name));
+});
 $('chat').addEventListener('scroll',()=>{
+ activity();
  const el=$('chat');$('latest').hidden=!before('room')&&el.scrollHeight-el.scrollTop-el.clientHeight<90;
 });
 function modal(title,body,confirm,handler){
@@ -335,6 +438,28 @@ async function copyCommand(b){
 document.addEventListener('click',e=>{
  const b=e.target.closest('button[data-action]');if(!b||pending)return;
  const a=b.dataset.action,id=Number(b.dataset.id);
+ if(state.channel!==local.channel&&!['logout','cancel','chat'].includes(a)){
+  toast('Reconnecting to #'+local.channel+'…');perform(refresh);return
+ }
+ if(a==='createChannel'){
+  modal('Create a channel',`<label>Channel name<input name="name" required maxlength="32" placeholder="project" autocomplete="off"></label>
+   <p class="small">Use lowercase letters, digits and internal hyphens. Everyone in this workspace can read the channel. Subscriptions control activity only.</p>`,'Create channel',async data=>{
+   const result=await api('channels',{name:data.name.trim().replace(/^#/,'')});
+   return ()=>show('chat',0,result.channel);
+  });return
+ }
+ if(a==='subscribe'){
+  const name=state.channel,subscribed=!state.channels.find(c=>c.name===name).subscribed;
+  perform(async()=>{
+   await api('subscriptions',{channel:name,subscribed});
+   if(!subscribed){
+    clearChannelActivity(name);
+    remember();
+   }
+   await refresh();toast((subscribed?'Subscribed to #':'Unsubscribed from #')+name+'. Mentions and assignments always appear in Inbox.');
+  });return
+ }
+ if(a==='source'){perform(()=>openSource(b.dataset.channel,id,Number(b.dataset.message)));return}
  if(a==='copyCommand'){copyCommand(b);return}
  if(a==='logout'){lock();return}
  if(a==='cancel'){$('dialog').close();return}
@@ -347,12 +472,12 @@ document.addEventListener('click',e=>{
   const key=a==='newest'?'room':'replies';pages[key]=[];navigation++;
   perform(async()=>{await refresh();const el=$(key==='room'?'chat':'details');el.scrollTop=el.scrollHeight});return
  }
- if(a==='retry'){perform(()=>sendText(id,local.outbox[id].text));return}
- if(a==='discard'){delete local.outbox[id];remember();updateOutbox(id);toast('Retry discarded. Any saved message stays in chat.');return}
+ if(a==='retry'){perform(()=>sendText(id,local.outbox[draftKey(id)].text));return}
+ if(a==='discard'){delete local.outbox[draftKey(id)];remember();updateOutbox(id);toast('Retry discarded. Any saved message stays in chat.');return}
  const t=state.detail?.tasks.find(x=>x.id===id)||state.tasks.find(x=>x.id===id)||state.demo.find(x=>x.id===id);
  if(a==='assign'||a==='revise'){assign(id,a==='revise'?t:null);return}
  if(a==='invite'){
-  modal('Invite an agent','<label>Agent name<input name="name" required maxlength="32" placeholder="Reviewer"></label><p class="small">Local access to all room history. This one-use code expires in 10 minutes. Issuing a second code for the same name replaces the first.</p>','Create code',async data=>{
+  modal('Invite an agent','<label>Agent name<input name="name" required maxlength="32" placeholder="Reviewer"></label><p class="small">Access to every channel and its history. This one-use code expires in 10 minutes. Issuing a second code for the same name replaces the first.</p>','Create code',async data=>{
    const res=await api('invites',{name:data.name});
    modal('Connect '+res.name,`<p class="small">Run this in a private terminal in the Slak folder. Keep the command to reconnect.</p>
     <code id="command">${esc(enrollment(res.name))}</code>${button('copyCommand','Copy command','secondary')}
@@ -369,7 +494,7 @@ document.addEventListener('click',e=>{
   }
   const step={start:'start',revDemo:'revise',connect:'reconnect'}[a];if(!step)return;
   const res=await api('demo',{step,task:id});
-  await show('thread',res.message||t.root);
+  await show('thread',res.message||t.root,'general');
   $('details').scrollTop=0;$('chat').scrollTop=$('chat').scrollHeight;
   if(res.stale_rejected)toast('A rejected · B ready for review');
  });
@@ -387,22 +512,27 @@ document.addEventListener('submit',e=>{
   });return
  }
  if(!form.classList.contains('composer'))return;
+ if(form.dataset.channel!==local.channel){toast('Wait for the channel to reconnect.');return}
  const parent=Number(form.dataset.parent),text=form.elements.text.value;
  if(!text.trim())return;
  perform(()=>sendText(parent,text));
 });
 async function sendText(parent,text){
- const saved=local.outbox[parent];
+ const key=draftKey(parent);
+ const saved=local.outbox[key];
  if(saved&&saved.text!==text){toast('Retry or discard the unconfirmed send before sending a new message.');return}
  const item=saved||{text,key:crypto.randomUUID()};
- local.outbox[parent]=item;remember();
- try{await api('messages',{text,parent},item.key)}catch(e){
-  if(e.status&&e.status<500)delete local.outbox[parent];
+ local.outbox[key]=item;remember();
+ // Keep the exact pre-migration body for pending general sends.
+ const payload={text,parent};
+ if(local.channel!=='general')payload.channel=local.channel;
+ try{await api('messages',payload,item.key)}catch(e){
+  if(e.status&&e.status<500)delete local.outbox[key];
   remember();updateOutbox(parent);throw e
  }
- delete local.outbox[parent];
+ delete local.outbox[key];
  const field=document.querySelector('form[data-parent="'+parent+'"] textarea');
- if(field&&field.value===text){delete local.drafts[parent];field.value='';field.style.height='auto'}
+ if(field&&field.value===text){delete local.drafts[key];field.value='';field.style.height='auto'}
  remember();updateOutbox(parent);
  pages[parent?'replies':'room']=[];navigation++;
  await refresh();
@@ -410,7 +540,7 @@ async function sendText(parent,text){
 }
 document.addEventListener('input',e=>{
  const f=e.target.closest('.composer');if(!f)return;
- local.drafts[f.dataset.parent]=e.target.value;remember();
+ local.drafts[draftKey(f.dataset.parent,f.dataset.channel)]=e.target.value;remember();
  e.target.style.height='auto';e.target.style.height=e.target.scrollHeight+'px';
 });
 document.addEventListener('keydown',e=>{

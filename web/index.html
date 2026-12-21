@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="light"><title>Slak · General</title>
+<meta name="color-scheme" content="light"><title>Slak · #general</title>
 <link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
 </head>
 <body>
@@ -16,16 +16,27 @@
     <button data-action="inbox"><svg viewBox="0 0 24 24"><path d="M3 14 7 5h10l4 9v5H3zM3 14h5l2 2h4l2-2h5"/></svg>Inbox<span id="count"></span></button>
     <button data-action="agents"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 7V3M9 13v1M15 13v1"/></svg>Agents</button>
   </nav>
-  <div class="foot"><div class="label">Private on this device</div><p>One room · Local data</p><button data-action="logout">Lock workspace</button></div>
+  <div class="foot"><div class="label">Local workspace</div><p>Everyone here can read all channels.</p><button data-action="logout">Lock workspace</button></div>
 </aside>
 <main>
-  <header><div><div class="label">Project room</div><h1>General</h1></div><div class="row"><button class="text" data-action="lab">Demo</button><span id="status" role="status">Connecting</span></div></header>
+  <header id="channelHeader">
+    <div class="channelBar">
+      <h1><select id="channel" aria-label="Channel"></select></h1>
+      <button data-action="createChannel" aria-label="Create channel" title="Create channel">+</button>
+      <button class="text" data-action="lab">Demo</button>
+      <span id="status" role="status">Connecting</span>
+    </div>
+    <div class="channelBar">
+      <span class="meta">Workspace-visible</span><span class="meta" id="elsewhere"></span>
+      <button id="subscription" data-action="subscribe" title="Subscriptions control activity only. All channels are visible to everyone in this workspace."></button>
+    </div>
+  </header>
   <div id="chat" class="scroll" aria-live="polite"></div>
   <div id="latest" hidden><button class="secondary" data-action="newest">Jump to latest ↓</button></div>
   <div id="compose"></div>
 </main>
 <section id="panel" aria-label="Details">
-  <header><button class="back" data-action="chat" aria-label="Back to room">‹</button><h2 id="heading">Threads</h2><button id="toLab" data-action="chat" aria-label="Close panel">×</button></header>
+  <header><button class="back" data-action="chat" aria-label="Back to channel">‹</button><h2 id="heading">Threads</h2><button id="toLab" data-action="chat" aria-label="Close panel">×</button></header>
   <div id="details" class="scroll"></div><div id="reply"></div>
 </section>
 </div>

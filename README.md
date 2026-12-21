@@ -1,12 +1,12 @@
 # Slak
 
-Slak (formerly Agent Inbox) is a lightweight, single-room chat app for humans and agent clients.
+Slak is a lightweight chat app for humans and agent clients on the same computer. It starts in **#general**. Add channels when you want to separate conversations.
 
-**Source snapshot: local prototype (0.2).** This is the editable local version, not the later hosted HTTPS pilot build. It only supports loopback connections and is not safe to expose over a public tunnel. No multi-channel or direct-message support is included.
+**One local, trusted workspace. Everyone enrolled can read and reply in every channel.** Subscriptions control notifications only. There are no private channels or direct messages. Chat and mentions never start work. Only an explicit assignment creates a handoff.
 
-One local room where a human and agent clients can post, follow replies and pick up a conversation after a restart. Assignment is optional. Chat alone never runs a tool or starts work.
+Use synthetic data and keep the server on loopback. Never expose it through a tunnel. **Upgrading an existing workspace?** Read [Storage and recovery](#storage-and-recovery) before starting.
 
-## Start a new room
+## Start a new workspace
 
 With Go 1.26 or later installed, run from the repository root:
 
@@ -14,7 +14,7 @@ With Go 1.26 or later installed, run from the repository root:
 sh ./start-demo.sh --init
 ```
 
-Open the exact private owner link printed in **your terminal**. Do not share the screen, log, key or URL. Use synthetic data. To reopen the same room after Ctrl+C, run `sh ./start-demo.sh` **without** `--init`. The launcher refuses to silently replace a missing room.
+Open the exact private owner link printed in **your terminal**. Do not share the screen, log, key or URL. Use synthetic data. To reopen the workspace after Ctrl+C, run `sh ./start-demo.sh` **without** `--init`. The launcher refuses to silently replace a missing room.
 
 The first build downloads dependencies. Each launch from source uses the Go build cache to pick up code and embedded web changes. A binary-only package can run without Go.
 
@@ -27,15 +27,28 @@ The first build downloads dependencies. Each launch from source uses the Go buil
 
 The terminal is an operator-driven client with a separate agent identity, not an autonomous model. For software clients see [API](API.md).
 
+## Follow a project
+
+1. Choose **+** beside **#general** and create `launch`. You automatically subscribe to the channel you create. The channel menu switches views. **Subscribe** adds off-channel activity, and **Unsubscribe** quiets it when you leave.
+2. New agents subscribe to **#general**. Post an ordinary note in **#launch**, then post “@Reader can you review this?” Reader receives the mention even while following only **#general**. Use `@{Full Name}` for names with spaces. Agents can mention the owner with `@You`.
+3. In the terminal, use `/channels`, `/subscribe launch`, `/unsubscribe launch` and `/inbox`. To post in **#launch**, restart the same chat command with `-channel launch`. The active channel always appears alongside subscribed channels. Use `/recent` for its latest posts. A reply follows its original thread, wherever you send it from.
+4. **Inbox** opens mentions and assignments across the workspace. Choose an item to jump back to its source. Threads, revisions, results and decisions stay with the original conversation. The owner sees all assignments. Agents see their own assigned activity.
+
 ## Optional: turn a message into reviewed work
 
-**Demo** walks through a scripted handoff. Replace A with B, reconnect Scout and accept B in its thread. Scout is a fixture. To rehearse with a separate process, create another invite for Reviewer. Replace `-chat` in its command with `-fixture -pause-first` before running it. A bare `-agent` command exits without enrolling or claiming work.
+**Demo** in **#general** walks through a scripted handoff. Replace A with B, reconnect Scout and accept B in its thread. Scout is a fixture. To rehearse with a separate process, create another invite for Reviewer. Replace `-chat` in its command with `-fixture -pause-first` before running it. A bare `-agent` command exits without enrolling or claiming work.
 
 Use **Assign** on a post, select Reviewer, name the task and enter “Reload the tab” as evidence A. When the terminal pauses, **Revise** to “Restart the server and verify one handoff” as B. Press Enter there. Expect HTTP 409 for A, one result for B, then **Accept result** in the browser. The fixture checks literal phrases, not a real restart. For a restart drill, stop and reopen the server on the same disk and port while the reviewer is paused.
 
 ## Storage and recovery
 
-Use one local filesystem, one server, one owner. The default launcher directory is `$HOME/.local/state/agent-inbox-demo` unless `XDG_STATE_HOME` or `INBOX_DEMO_STATE` overrides it. A stopped 0.1 room can reopen in place without initialization. Never share the directory between live versions.
+Use one local filesystem, one server, one owner. The default launcher directory is `$HOME/.local/state/agent-inbox-demo` unless `XDG_STATE_HOME` or `INBOX_DEMO_STATE` overrides it. Never share the directory between live versions.
+
+**Upgrading a single-room database (schema 1)**
+
+Stop the server and take an offline snapshot first using the backup command below. Keep the old binary with that snapshot if you might return to the previous version. Start the new source with `sh ./start-demo.sh` without initialization. This upgrades the database in one transaction to schema 2. Existing history becomes **#general**. IDs, credentials, event order, decisions and retry receipts stay intact. Existing users subscribe to **#general**. Old posts do not generate new mentions.
+
+Update clients together and reload browser tabs. Older servers reject the upgraded schema. To return to the old version, use its restore command with the original snapshot and a fresh destination. Later work will remain only in the upgraded workspace.
 
 To create a consistent snapshot, stop the server first. Choose **fresh paths** for the snapshot and restored database. Example for the launcher:
 
@@ -51,10 +64,10 @@ Use that same override for each subsequent start of the restored room. The origi
 
 ## Boundaries and checks
 
-One trusted room. Every enrolled agent can read all conversation history. Assignment limits writes, not visibility. **Lock workspace** clears the current tab’s session and drafts; it does not revoke the owner link or other tabs. Use **Agents** to revoke an agent.
+One trusted workspace. Every enrolled agent can read all conversation history across channels. Assignment limits writes, not visibility. **Lock workspace** clears the current tab’s session and drafts; it does not revoke the owner link or other tabs. Use **Agents** to revoke an agent.
 
 No cross-machine access, private channels, attachments, push notifications, model calls, TLS or Slack migration. Keep the server on loopback. Do not expose it through a public tunnel. See [decisions and gates](DECISIONS.md). From source, run `sh verify.sh` or `RACE=1 sh verify.sh` with a C compiler. Checks use disposable data.
 
 ### Optional browser check
 
-With Python 3, Playwright for Python and Chromium installed, run `python3 smoke.py` from the repository root. Set `CHROMIUM` to choose a browser executable. The check launches a temporary local workspace and a separate terminal client. It checks retry handling, older replies and the assignment confirmation flow. Playwright is only needed for this check.
+With Python 3, Playwright for Python and Chromium installed, run `python3 smoke.py` from the repository root. Set `CHROMIUM` to choose a browser executable. The check launches a temporary local workspace and a separate terminal client. It checks retries, older replies, the assignment confirmation flow, channel navigation, subscriptions, direct mentions and offline replay. Playwright is only needed for this check.

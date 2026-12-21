@@ -15,6 +15,8 @@ import (
 )
 
 type input struct {
+	Channel                                       string
+	Subscribed                                    *bool
 	Text, Name, Invite, Brief, Evidence, Step     string
 	Parent, Message, Agent, Revision, Lease, Task int64
 }
@@ -136,7 +138,7 @@ func (a *app) read(w http.ResponseWriter, r *http.Request, digest string) {
 		return
 	}
 	out, status, wake := a.snapshot(digest, r.URL.Path, after, q)
-	if status == 200 && !full && wait > 0 && len(out["events"].([]object)) == 0 {
+	if status == 200 && !full && wait > 0 && out["cursor"].(int64) == after {
 		t := time.NewTimer(time.Duration(wait) * time.Second)
 		defer t.Stop()
 		select {
@@ -168,6 +170,7 @@ func (a *app) write(digest, path, key, fp string, in input) (out object, status 
 		check(e)
 		token := secret()
 		id := o.insert("INSERT INTO actors(name,role,digest) VALUES(?,'agent',?)", name, hash(token))
+		o.exec("INSERT INTO subscriptions(actor,channel) VALUES(?,'general')", id)
 		o.exec("DELETE FROM invites WHERE digest=?", hash(in.Invite))
 		o.who = id
 		o.event("joined", 0, 0, 0)
@@ -208,6 +211,10 @@ func clean(s string, n int) string {
 }
 func (o *ops) mutate(path string, in input) object {
 	switch path {
+	case "/v1/channels":
+		return o.createChannel(in.Name)
+	case "/v1/subscriptions":
+		return o.setSubscription(in)
 	case "/v1/invites":
 		o.owner()
 		name := clean(in.Name, 32)
@@ -222,7 +229,9 @@ func (o *ops) mutate(path string, in input) object {
 		o.event("invited", 0, 0, 0)
 		return object{"name": name, "invite": invite, "expiry": o.now + 600}
 	case "/v1/messages":
-		id := o.message(in.Parent, clean(in.Text, 3000), "chat", 0)
+		text := clean(in.Text, 3000)
+		id := o.post(in.Parent, text, "chat", 0, in.Channel)
+		o.recordMentions(id, text)
 		o.event("message", 0, id, 0)
 		return object{"id": id}
 	case "/v1/tasks":
@@ -253,10 +262,19 @@ func (o *ops) mutate(path string, in input) object {
 	return o.action(id, p[4], in)
 }
 func (o *ops) message(parent int64, body, kind string, task int64) int64 {
-	if parent != 0 {
-		require(len(o.rows("SELECT 1 FROM messages WHERE id=? AND parent IS NULL", parent)) == 1, 400, "parent_must_be_root")
+	return o.post(parent, body, kind, task, "")
+}
+func (o *ops) post(parent int64, body, kind string, task int64, channel string) int64 {
+	if parent == 0 {
+		channel = o.channel(channel)
+	} else {
+		parents := o.rows("SELECT channel FROM messages WHERE id=? AND parent IS NULL", parent)
+		require(len(parents) == 1, 400, "parent_must_be_root")
+		source := parents[0]["channel"].(string)
+		require(channel == "" || channel == source, 409, "thread_channel_mismatch")
+		channel = source
 	}
-	return o.insert("INSERT INTO messages(author,parent,body,at,kind,task) VALUES(?,nullif(?,0),?,?,?,nullif(?,0))", o.who, parent, body, o.now, kind, task)
+	return o.insert("INSERT INTO messages(author,parent,body,at,kind,task,channel) VALUES(?,nullif(?,0),?,?,?,nullif(?,0),?)", o.who, parent, body, o.now, kind, task, channel)
 }
 func (o *ops) assign(in input, demo bool) object {
 	require(len(o.rows("SELECT 1 FROM messages WHERE id=?", in.Message)) == 1, 400, "missing_message")

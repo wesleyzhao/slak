@@ -136,3 +136,19 @@ summary{cursor:pointer;color:var(--brand);font-size:13px;padding:6px 0}
  .row.pending{gap:3px}
 }
 #command{display:block;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--paper);border-radius:9px;padding:12px;margin:12px 0;font-size:13px;user-select:all}
+#channelHeader{display:block;flex:none;padding-block:10px}
+.channelBar{display:flex;align-items:center;gap:6px}
+.channelBar h1{flex:1;min-width:0}
+#channel{background:var(--paper);width:100%;text-overflow:ellipsis;font-weight:700;font-size:18px;padding:6px;border:0;border-radius:8px}
+#channelHeader [data-action="createChannel"]{color:var(--brand);font-size:20px;padding:4px 9px}
+#subscription{margin-left:auto;font-size:12px;color:var(--brand);padding:4px 8px}
+#elsewhere{color:var(--brand);font-weight:600}
+#details .activity{margin-bottom:8px;padding:12px}
+#details .activity .previewText{margin:4px 0}
+#details h3.sectionTitle{margin:14px 0 8px;font-size:14px}
+@media(max-width:800px){
+ #channelHeader{padding:8px 12px 0}
+ .channelBar{gap:4px}
+ #channel{font-size:16px}
+}
+#heading{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

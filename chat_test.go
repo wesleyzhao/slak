@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,7 +55,7 @@ func TestChatRetryAndResume(t *testing.T) {
 		}
 		return rec.Result(), nil
 	})
-	c := adapter{base: "http://" + h.app.host, token: token, http: &http.Client{Transport: transport}}
+	c := adapter{channel: "general", base: "http://" + h.app.host, token: token, http: &http.Client{Transport: transport}}
 	pending := pendingSend{}
 	if err := pending.submit(&c, object{"text": "First post"}); err == nil || attempts != 3 || pending.body == nil {
 		t.Fatal("lost the unresolved send")
@@ -91,3 +93,55 @@ func TestLeaseWait(t *testing.T) {
 		}
 	}
 }
+
+func TestChatBatchOrder(t *testing.T) {
+	b := response{
+		Events: []chatEvent{
+			{ID: 1, Kind: "message", Message: 2},
+			{ID: 2, Kind: "assigned", Message: 2},
+			{ID: 3, Kind: "message", Message: 3},
+			{ID: 4, Kind: "revise", Message: 4},
+			{ID: 5, Kind: "accept", Message: 4},
+		},
+		Messages: []lineMessage{
+			{ID: 2, Channel: "general", Text: "First post"},
+			{ID: 3, Channel: "launch", Text: "Directed reply"},
+			{ID: 4, Channel: "launch", Text: "Revised task"},
+		},
+		Inbox: []chatNotice{
+			{ID: 4, Kind: "assigned", Task: 7, Channel: "launch", Root: 9, Text: "Check scope"},
+			{ID: 3, Kind: "mention", Channel: "launch", Root: 9, Message: 3, Text: "Directed reply"},
+			{ID: 2, Kind: "assigned", Channel: "general", Root: 2, Task: 6, Text: "Review"},
+		},
+	}
+	var out bytes.Buffer
+	if err := writeBatch(&out, b); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected exactly four display lines, got %d", len(lines))
+	}
+	for i, want := range []string{"#general · #2", "assigned task #6 · /thread 2", "#launch · mention #3 · /thread 9", "assigned task #7 · /thread 9"} {
+		if !strings.Contains(lines[i], want) {
+			t.Fatalf("incorrect notification at position %d", i)
+		}
+	}
+	if err := writeBatch(io.Discard, response{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lines[3], "Check scope · Revised task") {
+		t.Fatal("assignment hid the revision evidence")
+	}
+	if err := writeBatch(closedOutput{}, b); err == nil {
+		t.Fatal("lost output must not be checkpointed")
+	}
+	b.Messages = b.Messages[:2]
+	if err := writeBatch(io.Discard, b); err == nil {
+		t.Fatal("incomplete batch must not be checkpointed")
+	}
+}
+
+type closedOutput struct{}
+
+func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
