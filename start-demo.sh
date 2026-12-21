@@ -15,13 +15,16 @@ case "${1:-}" in
       fi; set -- ;;
   *) echo 'Usage: sh ./start-demo.sh [--init]' >&2; exit 2 ;;
 esac
-if [ -f ./inbox ]; then
-    [ -x ./inbox ] || chmod u+x ./inbox
-else
+# Source checkouts always consult the Go build cache, including embedded web assets.
+# A binary-only package can still start without a compiler.
+if [ -f go.mod ]; then
     if ! command -v go >/dev/null 2>&1 || ! go version | grep -q '^go version go'; then
-        echo 'Use a matching precompiled release or install Go from https://go.dev/dl/ first.' >&2
+        echo 'Install Go 1.26 or later to start this source checkout.' >&2
         exit 2
     fi
     go build -trimpath -buildvcs=false -o inbox .
+elif [ ! -x ./inbox ]; then
+    echo 'No executable inbox binary or Go source checkout found.' >&2
+    exit 2
 fi
 exec ./inbox -db "$STATE/inbox.db" -listen "$LISTEN" "$@"

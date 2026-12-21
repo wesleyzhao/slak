@@ -50,13 +50,20 @@ func main() {
 	dbpath := flag.String("db", "inbox.db", "path to local database")
 	initDB := flag.Bool("init", false, "create a new workspace; refuses an existing database")
 	listen := flag.String("listen", "127.0.0.1:8787", "loopback IP:port only")
-	agentURL := flag.String("agent", "", "run local chat (-chat) or fixture reviewer against http://127.0.0.1:port instead of starting a server")
+	agentURL := flag.String("agent", "", "local server URL for -chat or -fixture")
 	keyPath := flag.String("key", "reviewer.key", "private file for the adapter's token")
-	pause := flag.Bool("pause-first", false, "pause the first adapter claim until Enter")
+	fixtureMode := flag.Bool("fixture", false, "run the scripted keyword reviewer (requires -agent)")
+	pause := flag.Bool("pause-first", false, "pause the first fixture claim until Enter")
 	backup := flag.String("backup", "", "write a new private snapshot from a stopped workspace")
 	restore := flag.String("restore", "", "restore a private snapshot into a fresh -db path")
-	chat := flag.Bool("chat", false, "headless room chat instead of fixture reviewer (requires -agent)")
+	chat := flag.Bool("chat", false, "interactive local chat (requires -agent)")
 	flag.Parse()
+	if *agentURL == "" && (*chat || *fixtureMode) || *agentURL != "" && *chat == *fixtureMode {
+		log.Fatal("choose exactly one client mode with -agent: -chat or -fixture")
+	}
+	if *pause && !*fixtureMode {
+		log.Fatal("-pause-first requires -fixture")
+	}
 	if *backup != "" || *restore != "" {
 		if *initDB || *agentURL != "" || *chat || *pause || (*backup != "" && *restore != "") {
 			log.Fatal("use only -db plus -backup or -restore")
@@ -73,9 +80,6 @@ func main() {
 		}
 		fmt.Println("Restored to a fresh workspace. Start it without -init. All former tokens and outstanding claims are invalid.")
 		return
-	}
-	if *chat && (*agentURL == "" || *pause) {
-		log.Fatal("-chat requires -agent and cannot use -pause-first")
 	}
 	if *agentURL != "" {
 		if *initDB {

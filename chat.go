@@ -46,11 +46,7 @@ func (p checkpoint) save(path string) error {
 	}
 	return os.Rename(f.Name(), path)
 }
-func (c *adapter) threads() error {
-	r, e := c.call("threads?limit=20", nil)
-	if e != nil {
-		return e
-	}
+func printThreads(r response) error {
 	fmt.Println("Recently active threads · /thread ID to open")
 	for _, t := range r.Threads {
 		if err := printMessage(lineMessage{ID: t.LastReply, Parent: t.ID, Name: t.Name, Text: t.Preview}); err != nil {
@@ -93,38 +89,78 @@ func (c *adapter) follow(p checkpoint, path string) error {
 		}
 	}
 }
-func (c *adapter) chat(reader *bufio.Reader, path string) error {
-	s, e := c.call("messages?limit=20", nil)
-	if e != nil {
-		return e
+
+// Keep only one uncertain message in memory. A retry reuses both its key and
+// its serialized body, even if a previous response was lost after commit.
+type pendingSend struct {
+	key  string
+	body []byte
+}
+
+func (p *pendingSend) submit(c *adapter, message object) error {
+	if message != nil {
+		if p.body != nil {
+			return errors.New("use /retry or /discard before sending another message")
+		}
+		body, err := json.Marshal(message)
+		if err != nil {
+			return err
+		}
+		*p = pendingSend{key: secret(), body: body}
+	} else if p.body == nil {
+		return errors.New("no unconfirmed message")
 	}
-	if s.Error != "" {
-		return errors.New(s.Error)
+	res, err := c.request("messages", p.body, p.key)
+	if errors.Is(err, errOffline) || (err == nil && res.ID == 0) {
+		return errors.New("send unconfirmed · /retry or /discard before quitting")
 	}
-	fmt.Println("Chat · type a message, /reply ID text, /thread ID, /threads or /quit.")
+	*p = pendingSend{}
+	return err
+}
+
+func (c *adapter) resume(path string) (checkpoint, error) {
 	var p checkpoint
-	b, e := os.ReadFile(path)
-	if os.IsNotExist(e) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		// Fetch previews and roots at one cursor. Two different snapshots
+		// could show a just-arrived reply here and again during replay.
+		s, e := c.call("state?room=1&threads_before=0&limit=20", nil)
+		if e != nil {
+			return p, e
+		}
 		p = checkpoint{s.Generation, s.Cursor}
 		fmt.Println("Latest room posts")
-		for _, m := range s.Messages {
+		for _, m := range s.Roots {
 			if err := printMessage(m); err != nil {
-				return err
+				return p, err
 			}
 		}
-		if e = c.threads(); e != nil {
-			return e
+		if e = printThreads(s); e != nil {
+			return p, e
 		}
-		if e = p.save(path); e != nil {
-			return e
-		}
-	} else if e != nil {
-		return e
-	} else if json.Unmarshal(b, &p) != nil || p.Generation != s.Generation || p.Cursor < 0 || p.Cursor > s.Cursor {
-		return errors.New("invalid or unrelated chat cursor; move the .cursor file aside to start from recent posts")
-	} else {
-		fmt.Printf("Resuming after event %d. /threads for recent replies.\n", p.Cursor)
+		return p, p.save(path)
 	}
+	if err != nil {
+		return p, err
+	}
+	s, err := c.call("messages?limit=1", nil)
+	if err != nil {
+		return p, err
+	}
+	if json.Unmarshal(b, &p) != nil || p.Generation != s.Generation || p.Cursor < 0 || p.Cursor > s.Cursor {
+		return p, errors.New("invalid or unrelated chat cursor; move the .cursor file aside to start from recent posts")
+	}
+	fmt.Printf("Resuming after event %d. /threads for recent replies.\n", p.Cursor)
+	return p, nil
+}
+
+func (c *adapter) chat(reader *bufio.Reader, path string) error {
+	p, err := c.resume(path)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Chat · type a message, /reply ID text, /thread ID, /threads, /retry, /discard or /quit.")
+	var pending pendingSend
 	fail := make(chan error, 1)
 	go func() { fail <- c.follow(p, path) }()
 	commands := make(chan string)
@@ -141,14 +177,33 @@ func (c *adapter) chat(reader *bufio.Reader, path string) error {
 			return err
 		case input, ok := <-commands:
 			if !ok || input == "/quit" {
+				if pending.body != nil {
+					return errors.New("unconfirmed send forgotten on exit; check the room before resending")
+				}
 				return nil
 			}
 			if input == "" {
 				continue
 			}
-			if input == "/threads" {
-				if err := c.threads(); err != nil {
+			if input == "/retry" {
+				if err := pending.submit(c, nil); err != nil {
 					fmt.Println(err)
+				} else {
+					fmt.Println("Send confirmed.")
+				}
+				continue
+			}
+			if input == "/discard" {
+				pending = pendingSend{}
+				fmt.Println("Retry cleared. Any recorded message stays in chat.")
+				continue
+			}
+			if input == "/threads" {
+				r, err := c.call("threads?limit=20", nil)
+				if err != nil {
+					fmt.Println(err)
+				} else if err := printThreads(r); err != nil {
+					return err
 				}
 				continue
 			}
@@ -183,8 +238,7 @@ func (c *adapter) chat(reader *bufio.Reader, path string) error {
 					continue
 				}
 			}
-			_, err := c.call("messages", object{"text": input, "parent": parent})
-			if err != nil {
+			if err := pending.submit(c, object{"text": input, "parent": parent}); err != nil {
 				fmt.Println(err)
 			}
 		}

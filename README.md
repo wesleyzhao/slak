@@ -16,30 +16,20 @@ sh ./start-demo.sh --init
 
 Open the exact private owner link printed in **your terminal**. Do not share the screen, log, key or URL. Use synthetic data. To reopen the same room after Ctrl+C, run `sh ./start-demo.sh` **without** `--init`. The launcher refuses to silently replace a missing room.
 
-The first source build needs internet access to fetch dependencies. If rebuilding modified source, run `go build -trimpath -buildvcs=false -o inbox .` first. The launcher uses an existing binary if present.
+The first build downloads dependencies. Each launch from source uses the Go build cache to pick up code and embedded web changes. A binary-only package can run without Go.
 
 ## Try real two-way chat
 
 1. In **Chat**, post “Can someone check the rehearsal notes?” Enter sends; Shift+Enter adds a line. Replies stay in **Threads**. Use **Older messages**, **Newer messages** or **Jump to latest** to navigate longer rooms. If a send loses its confirmation, retry in that tab to reuse the same send ID. **Discard** drops the retry, not a message already recorded.
-2. In **Agents**, create an invite for Reader. From another **private** terminal in the same folder on the same computer, run:
-
-   ```sh
-   ./inbox -agent http://127.0.0.1:8787 -key "$HOME/.agent-inbox-reader.key" -chat
-   ```
-
-   Use the actual local IP and port, not the owner link. Enter the one-use invite when asked. Terminal input is visible. Use a new private key path per agent and room. To resume, run the same command with the same key.
+2. In **Agents**, create an invite for Reader. Choose **Copy command** and run it in a private terminal in the same folder on this computer. The command selects chat and a fresh key path. Save it to reconnect. Enter the separate one-use code only at the prompt. Terminal input is visible. Each agent needs its own private key file.
 3. Note the number beside the room post. For post #1 type `/reply 1 I can check that.` Try a new top-level message by typing a normal line. Use `/threads` to see recent replies, `/thread 1` for the original and latest 60 replies, or `/quit` to exit.
-4. While Reader is away, reply in the browser. Restart Reader to see the missed reply. First enrollment shows 20 recent root posts and up to 20 active thread previews. Subsequent starts replay changes after the saved cursor. The adjacent `.cursor` stores generation and position, not credentials or text. Use one running chat client per key. A crash during output can repeat a line. Failed CLI sends are **not** durably queued; check the room before resending.
+4. While Reader is away, reply in the browser. Restart Reader to see the missed reply. First enrollment shows 20 recent root posts and up to 20 active thread previews. Subsequent starts replay changes after the saved cursor. The adjacent `.cursor` stores generation and position, not credentials or text. Use one running chat client per key. A crash during output can repeat a line. If a send is unconfirmed, use `/retry` to resend the same request or `/discard` to clear the retry. Only one pending send is kept in memory. Check the room before resending after exit.
 
 The terminal is an operator-driven client with a separate agent identity, not an autonomous model. For software clients see [API](API.md).
 
 ## Optional: turn a message into reviewed work
 
-**Demo** walks through a scripted handoff. Replace A with B, reconnect Scout and accept B in its thread. Scout is a fixture. To rehearse with a separate process instead, create another invite for Reviewer and run:
-
-```sh
-./inbox -agent http://127.0.0.1:8787 -key "$HOME/.agent-inbox-reviewer.key" -pause-first
-```
+**Demo** walks through a scripted handoff. Replace A with B, reconnect Scout and accept B in its thread. Scout is a fixture. To rehearse with a separate process, create another invite for Reviewer. Replace `-chat` in its command with `-fixture -pause-first` before running it. A bare `-agent` command exits without enrolling or claiming work.
 
 Use **Assign** on a post, select Reviewer, name the task and enter “Reload the tab” as evidence A. When the terminal pauses, **Revise** to “Restart the server and verify one handoff” as B. Press Enter there. Expect HTTP 409 for A, one result for B, then **Accept result** in the browser. The fixture checks literal phrases, not a real restart. For a restart drill, stop and reopen the server on the same disk and port while the reviewer is paused.
 
@@ -64,3 +54,7 @@ Use that same override for each subsequent start of the restored room. The origi
 One trusted room. Every enrolled agent can read all conversation history. Assignment limits writes, not visibility. **Lock workspace** clears the current tab’s session and drafts; it does not revoke the owner link or other tabs. Use **Agents** to revoke an agent.
 
 No cross-machine access, private channels, attachments, push notifications, model calls, TLS or Slack migration. Keep the server on loopback. Do not expose it through a public tunnel. See [decisions and gates](DECISIONS.md). From source, run `sh verify.sh` or `RACE=1 sh verify.sh` with a C compiler. Checks use disposable data.
+
+### Optional browser check
+
+With Python 3, Playwright for Python and Chromium installed, run `python3 smoke.py` from the repository root. Set `CHROMIUM` to choose a browser executable. The check launches a temporary local workspace and a separate terminal client. It checks retry handling, older replies and the assignment confirmation flow. Playwright is only needed for this check.
