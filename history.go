@@ -11,9 +11,9 @@ const msgJoin = ` FROM messages m JOIN actors a ON a.id=m.author `
 const rootColumns = msgColumns + `,
  (SELECT count(*) FROM messages r WHERE r.parent=m.id AND r.kind!='revision') AS reply_count,
  (SELECT max(id) FROM messages r WHERE r.parent=m.id) AS last_reply`
-const taskColumns = `SELECT t.*,m.channel,coalesce(m.parent,m.id) AS root,m.body as source_text,
+const taskColumns = `SELECT t.*,a.name AS assignee,m.channel,coalesce(m.parent,m.id) AS root,m.body as source_text,
   rr.body as result_text,EXISTS(SELECT 1 FROM events e WHERE e.task=t.id AND e.kind='stale_rejected') AS stale_rejected
-  FROM tasks t JOIN messages m ON m.id=t.message LEFT JOIN messages rr ON rr.id=t.result `
+  FROM tasks t JOIN actors a ON a.id=t.agent JOIN messages m ON m.id=t.message LEFT JOIN messages rr ON rr.id=t.result `
 
 func cursorParam(s string) int64 {
 	n, e := number(s)
@@ -57,6 +57,39 @@ func (o *ops) thread(out object, id, before int64, limit int) {
 	out["root"] = o.one("SELECT "+rootColumns+msgJoin+"WHERE m.id=? AND m.parent IS NULL", id)
 	out["messages"], out["more"] = o.replies(id, before, limit)
 }
+
+// Filter before paginating. Browser and headless clients read the same
+// rows. The work endpoint remains a separate projection for claimers.
+func (o *ops) taskPage(state, agent, channel string, before int64, limit int) ([]object, bool) {
+	query := taskColumns + "WHERE t.id<?"
+	args := []any{beforeID(before)}
+	switch state {
+	case "", "all":
+	case "open":
+		query += " AND t.state!='accepted'"
+	case "queued", "claimed", "blocked", "review", "accepted":
+		query += " AND t.state=?"
+		args = append(args, state)
+	default:
+		require(false, 400, "invalid_task_state")
+	}
+	if agent != "" {
+		id := o.who
+		if agent != "me" {
+			n, err := strconv.ParseInt(agent, 10, 64)
+			require(err == nil && n > 0, 400, "invalid_task_agent")
+			id = n
+		}
+		query += " AND t.agent=?"
+		args = append(args, id)
+	}
+	if channel != "" {
+		query += " AND m.channel=?"
+		args = append(args, o.channel(channel))
+	}
+	rows := o.rows(query+" ORDER BY t.id DESC LIMIT ?", append(args, limit+1)...)
+	return trimPage(rows, limit, false)
+}
 func (o *ops) readPage(out object, mode string, after int64, q url.Values) {
 	before := cursorParam(q.Get("before"))
 	limit := int(cursorParam(q.Get("limit")))
@@ -71,6 +104,12 @@ func (o *ops) readPage(out object, mode string, after int64, q url.Values) {
 		o.inboxPage(out, before, limit)
 		out["more"] = out["more_inbox"]
 		delete(out, "more_inbox")
+	case mode == "/v1/tasks":
+		out["tasks"], out["more"] = o.taskPage(q.Get("state"), q.Get("agent"), q.Get("channel"), before, limit)
+	case strings.HasPrefix(mode, "/v1/tasks/"):
+		id, err := strconv.ParseInt(strings.TrimPrefix(mode, "/v1/tasks/"), 10, 64)
+		require(err == nil && id > 0, 404, "invalid_id")
+		out["task"] = o.one(taskColumns+"WHERE t.id=?", id)
 	case mode == "/v1/work":
 		// Keep the ordering key and the pagination key identical. Workers
 		// can filter out busy claims without losing their next wake deadline.
@@ -110,7 +149,7 @@ func (o *ops) statePage(out object, q url.Values, before int64, limit int) {
 	out["latest_root"] = o.one("SELECT coalesce(max(id),0) AS n FROM messages WHERE parent IS NULL AND channel=?", channel)["n"]
 	out["latest_reply"] = o.one("SELECT coalesce(max(id),0) AS n FROM messages WHERE parent IS NOT NULL AND channel=?", channel)["n"]
 	out["open_count"] = o.one("SELECT count(*) AS n FROM tasks WHERE state!='accepted'")["n"]
-	out["tasks"], out["more_tasks"] = trimPage(o.rows(taskColumns+"WHERE t.id<? ORDER BY t.id DESC LIMIT ?", beforeID(cursorParam(q.Get("task_before"))), limit+1), limit, false)
+	out["tasks"], out["more_tasks"] = o.taskPage(q.Get("task_state"), q.Get("task_agent"), "", cursorParam(q.Get("task_before")), limit)
 	out["demo"] = o.rows(taskColumns + "WHERE t.demo=1 ORDER BY t.id DESC LIMIT 1")
 	if q.Get("room") != "1" {
 		// Retain the v1 shape for small rooms without returning the entire archive.

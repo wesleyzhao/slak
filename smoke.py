@@ -219,6 +219,79 @@ def check_channels(page, api, reader):
     reader.through("Unsubscribed from #launch.")
 
 
+def check_tracker(page, api, reader):
+    # Create a task from scratch in a channel the assignee is not following.
+    agents = api.get("state?room=1").json()["agents"]
+    agent = str(next(a["id"] for a in agents if a["name"] == "Reader"))
+    channel = page.locator("#channel")
+    channel.select_option("general")
+    click(page, 'nav [data-action="tasks"]')
+    click(page, '[data-action="newTask"]')
+    page.locator('#modal select[name="channel"]').select_option("launch")
+    page.locator('#modal select[name="agent"]').select_option(agent)
+    page.locator('#modal input[name="brief"]').fill("Review checklist")
+    page.locator('#modal textarea[name="evidence"]').fill("Draft A")
+    click(page, "#confirm")
+    expect(channel).to_have_value("launch")
+    queued = api.get(f"tasks?agent={agent}&state=queued&channel=launch").json()["tasks"]
+    [task] = [t for t in queued if t["brief"] == "Review checklist"]
+    tid, root = task["id"], task["root"]
+    assert task["message"] == root and task["assignee"] == "Reader"
+    row = f'#details [data-task-id="{tid}"]'
+    reader.send("/tasks queued")
+    reader.through(f"Task #{tid} · queued · v1 · #launch · /thread {root}")
+
+    def claim(revision):
+        reader.send(f"/claim {tid} {revision}")
+        reader.through(f"Task #{tid} · claimed · v{revision} · lease")
+        current = api.get(f"tasks/{tid}").json()["task"]
+        assert current["revision"] == revision and current["state"] == "claimed"
+        expect(page.locator(row)).to_have_attribute("data-state", "claimed")
+        return current["lease"]
+
+    first = claim(1)
+    click(page, row + ' [data-action="revise"]')
+    page.locator('#modal textarea[name="evidence"]').fill("Draft B")
+    click(page, "#confirm")
+    expect(page.locator(row)).to_have_attribute("data-state", "queued")
+    reader.send(f"/result {tid} 1 {first} Superseded")
+    reader.through("stale_revision")
+    second = claim(2)
+    assert second > first
+    reader.send(f"/result {tid} 2 {second} Checked B")
+    reader.through(f"Task #{tid} · review · v2")
+    expect(page.locator(row)).to_have_attribute("data-state", "review")
+
+    # Reopen the tracker from a different channel and follow the filtered result.
+    channel.select_option("general")
+    idle(page)
+    page.reload()
+    expect(channel).to_have_value("general")
+    click(page, 'nav [data-action="tasks"]')
+    demo = str(next(a["id"] for a in agents if a["role"] == "demo"))
+    page.locator("#taskAgent").select_option(demo)
+    idle(page)
+    expect(page.locator(row)).to_have_count(0)
+    page.locator("#taskAgent").select_option(agent)
+    idle(page)
+    page.locator("#taskState").select_option("claimed")
+    idle(page)
+    expect(page.locator(row)).to_have_count(0)
+    page.locator("#taskState").select_option("review")
+    idle(page)
+    expect(page.locator(row)).to_have_attribute("data-state", "review")
+    click(page, f'#details [data-action="source"][data-task="{tid}"]')
+    expect(channel).to_have_value("launch")
+    expect(page.locator(row)).to_contain_text("Checked B")
+    click(page, row + ' [data-action="accept"]')
+    reader.send(f"/task {tid}")
+    reader.through(f"Task #{tid} · accepted · v2 · #launch · /thread {root}")
+    task = api.get(f"tasks/{tid}").json()["task"]
+    assert task["state"] == "accepted" and task["result_text"] == "Checked B"
+    replies = api.get(f"threads/{root}").json()["messages"]
+    assert [m["id"] for m in replies if m["kind"] == "result"] == [task["result"]]
+
+
 def disconnect(api, tmp, reader):
     # Wait for the last displayed batch to reach disk before stopping the CLI.
     cursor = api.get("messages").json()["cursor"]
@@ -281,6 +354,7 @@ def run(pw, tmp):
             check_unread(page, api, reader)
             check_assignment(page, api)
             check_channels(page, api, reader)
+            check_tracker(page, api, reader)
             check_replay(page, api, client, tmp, reader)
         api.dispose()
         browser.close()

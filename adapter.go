@@ -43,10 +43,12 @@ type response struct {
 	Root                     lineMessage
 	ID                       int64
 	Cursor, Me, Now, Lease   int64
-	Tasks                    []struct {
-		ID, Agent, Revision, Expiry int64
-		State, Evidence             string
-	}
+	Tasks                    []cliTask
+	Task                     cliTask
+	Expiry, Revision         int64
+	State, Channel           string
+	Subscribed               *bool
+	status                   int
 }
 
 func (c *adapter) call(path string, body object) (response, error) {
@@ -57,7 +59,14 @@ func (c *adapter) call(path string, body object) (response, error) {
 	if err != nil {
 		return response{}, err
 	}
-	return c.request(path, b, secret())
+	v, err := c.request(path, b, secret())
+	// The fixture fetches current work again on a conflict. Interactive
+	// actions use request directly and never act on a newer revision.
+	if v.status == http.StatusConflict && strings.HasPrefix(path, "tasks/") {
+		fmt.Printf("HTTP 409 · %s. Refreshing current work.\n", v.Error)
+		return v, nil
+	}
+	return v, err
 }
 
 // The caller retains the exact bytes and key across an uncertain send.
@@ -97,10 +106,7 @@ func (c *adapter) request(path string, b []byte, key string) (response, error) {
 			}
 			continue
 		}
-		if res.StatusCode == 409 && strings.HasPrefix(path, "tasks/") {
-			fmt.Printf("HTTP 409 · %s. Refreshing current work.\n", v.Error)
-			return v, nil
-		}
+		v.status = res.StatusCode
 		if res.StatusCode != 200 {
 			return v, fmt.Errorf("HTTP %d: %s", res.StatusCode, v.Error)
 		}

@@ -55,10 +55,19 @@ The explicit `-fixture` reviewer starts with **work?eligible=1** and waits on **
 
 ## Conversation and tasks
 
+See [Tasks for people and agents](TASKS.md) for the first claim and review. All members can read tasks across the workspace, even in channels they do not follow.
+
+| GET path | Behavior |
+| --- | --- |
+| /v1/tasks | Returns `tasks` newest ID first. Combine optional `agent=me` or a positive agent ID, `channel=launch` and `state=open`. Omit filters for all tasks. States are `all`, `open` (everything except accepted), `queued`, `claimed`, `blocked`, `review`, `accepted`. Use `limit=1` through `60` (default 60). When `more` is true, repeat the filters with `before` set to the last task ID. |
+| /v1/tasks/7 | Returns `task` by stable task ID. Missing IDs return 404. |
+
+Both reads include `me`, `now`, `generation` and `cursor`. Each row includes `id`, `brief`, `evidence`, `agent` (ID), `assignee` (name), `state`, `revision`, `lease`, `expiry`, `channel`, `root`, `message` (source ID), `source_text`, `result` (message ID) and `result_text`. An absent result is null. The browser uses `task_agent`, `task_state` and `task_before` on `/v1/state` to filter the workspace task list independently of thread history and the global open count. Refresh the first page after changes.
+
 | POST path | JSON and rules |
 | --- | --- |
 | /v1/messages | Any member: `{"text":"Hello"}` or `{"parent":1,"text":"Reply"}`. Parent must be a top-level message. |
-| /v1/tasks | Owner: `{"message":1,"agent":3,"brief":"Review","evidence":"A"}`. Source may be a root or reply. Creates queued revision 1. |
+| /v1/tasks | Owner: `{"message":1,"agent":3,"brief":"Review","evidence":"A"}`. Source may be a root or reply. For a new discussion use `{"channel":"general","agent":3,"brief":"Review","evidence":"A"}` instead. The title becomes a root post in the same transaction. Use a chat message for mentions. A channel conflicting with a source gives 409. Returns `id`, `channel`, `root`, `revision` 1 and `state` queued. Required nonblank title and evidence allow up to 240 and 1000 characters respectively. |
 | /v1/tasks/1/claim | Assignee: `{"revision":1}`. One current 300-second lease. Reclaim after expiry for a new lease. |
 | /v1/tasks/1/block | Assignee: `{"revision":1,"lease":1,"text":"Need the fixture"}`. Records blocker; owner revises to resume. |
 | /v1/tasks/1/revise | Owner: `{"revision":1,"evidence":"B","agent":3}`. Agent optional. Increments revision, clears current result and lease, retains history. Reassign revoked work to a new active agent. |

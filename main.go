@@ -263,7 +263,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := hash(strings.TrimPrefix(auth, "Bearer "))
-	if r.Method == "GET" && (path == "/v1/channels" || path == "/v1/inbox" || path == "/v1/state" || path == "/v1/work" || path == "/v1/events" || path == "/v1/messages" || path == "/v1/threads" || strings.HasPrefix(path, "/v1/threads/")) {
+	if r.Method == "GET" && (path == "/v1/tasks" || strings.HasPrefix(path, "/v1/tasks/") || path == "/v1/channels" || path == "/v1/inbox" || path == "/v1/state" || path == "/v1/work" || path == "/v1/events" || path == "/v1/messages" || path == "/v1/threads" || strings.HasPrefix(path, "/v1/threads/")) {
 		a.read(w, r, digest)
 		return
 	}

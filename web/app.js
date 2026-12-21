@@ -7,7 +7,7 @@ if (incoming) sessionStorage.setItem('owner', incoming);
 let state, view='chat', root=0, pending=null, toastTimer, modalAction;
 const retries=new Map();
 let local={drafts:{},outbox:{},unread:{},newRoots:{},mentions:{},thread:0,channel:'general'};
-let poll;
+let poll, taskState='', taskAgent='';
 // Reply IDs are global. Keep the old general key and use distinct keys for
 // other top-level composers, including when an unconfirmed send is restored.
 const draftKey=(id,name=local.channel)=>Number(id)||(name==='general'?0:'#'+name);
@@ -21,7 +21,12 @@ function remember(){
 }
 function clearSession(){sessionStorage.removeItem('owner');sessionStorage.removeItem('workspace')}
 function currentPage(){
- const q=new URLSearchParams({room:1,before:before('room'),task_before:before('tasks'),channel:local.channel,inbox_before:before('inbox')});
+ const q=new URLSearchParams({room:1,before:before('room'),channel:local.channel,inbox_before:before('inbox')});
+ if(view==='tasks'){
+  q.set('task_before',before('tasks'));
+  if(taskState)q.set('task_state',taskState);
+  if(taskAgent)q.set('task_agent',taskAgent);
+ }
  if(view==='thread'){q.set('thread',root);q.set('reply_before',before('replies'));q.set('detail_before',before('detail'))}
  if(view==='threads'||view==='chat')q.set('threads_before',before('threads'));
  return 'state?'+q;
@@ -147,7 +152,8 @@ function activity(){
  }
  const activeThreads=new Set(Object.values(local.unread).map(reply=>reply.channel));
  $('threadDot').textContent=activeThreads.has(name)?'•':'';
- $('count').textContent=String(state.open_count||'')+(Object.keys(local.mentions).length?' •':'');
+ $('count').textContent=state.open_count||'';
+ $('inboxDot').textContent=Object.keys(local.mentions).length?'•':'';
  const select=$('channel');
  let elsewhere=0;
  for(const option of select.options){
@@ -227,17 +233,17 @@ function post(m,inThread=false){
  <div class="by"><b>${esc(author.name)}</b>${info?'<span class="meta">'+info+'</span>':''}<span class="meta">#${m.id}</span><time>${new Date(m.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</time>${stamp}</div>
  <p class="body" data-root="${m.parent}" data-read="${m.id}">${esc(m.text)}</p>
  <div class="row">${inThread?'':button('thread',label,'text',m.id)}${button('assign','Assign','text',m.id)}
- ${tasks.map(t=>button('thread',statuses[t.state],'badge '+t.state,m.id)).join('')}</div></div></article>`;
+ ${tasks.map(t=>sourceLink(t.channel,t.root,'#'+t.id+' · '+statuses[t.state],t.message,t.id,'badge '+t.state)).join('')}</div></div></article>`;
 }
-function sourceLink(channel,id,label,message=0){
- return `<button type="button" class="secondary" data-action="source" data-id="${id}" data-channel="${esc(channel)}" data-message="${message}">${esc(label)}</button>`;
+function sourceLink(channel,id,label,message=0,task=0,cls='secondary'){
+ return `<button type="button" class="${cls}" data-action="source" data-task="${task}" data-id="${id}" data-channel="${esc(channel)}" data-message="${message}">${esc(label)}</button>`;
 }
 function inboxRow(item){
  const label=item.kind==='mention'?item.name+' mentioned you':'Assignment #'+item.task;
  return `<div class="card activity" data-event="${item.id}">
  <span class="meta">${esc(label)} · #${esc(item.channel)}</span>
  <p class="previewText">${esc(item.text)}</p>
- ${sourceLink(item.channel,item.root,'Open thread #'+item.root,item.message)}</div>`;
+ ${sourceLink(item.channel,item.root,'Open thread #'+item.root,item.message,item.task)}</div>`;
 }
 function lab(t){
  const step=!t?0:t.state==='accepted'?4:t.state==='review'?3:t.revision===2?2:1;
@@ -248,10 +254,36 @@ function lab(t){
   ['Review the result','Only you can accept the work.']
  ];
  const trace=steps.map(([title,body],i)=>`<div class="flow ${step>i?'done':step===i?'current':''}"><b>${title}</b>${body}</div>`).join('');
- const act=step===1?button('revDemo','Replace with B','primary solo',t.id):step===2?button('connect','Reconnect Scout','primary solo',t.id):step===3?sourceLink(t.channel,t.root,'Review in thread'):button('start',step===4?'Run a new demo':'Start handoff','primary solo');
+ const act=step===1?button('revDemo','Replace with B','primary solo',t.id):step===2?button('connect','Reconnect Scout','primary solo',t.id):step===3?sourceLink(t.channel,t.root,'Review in thread',t.message,t.id):button('start',step===4?'Run a new demo':'Start handoff','primary solo');
  return `<div class="card"><div class="label">Guided demo · No AI calls</div><h3>${step===4?'One handoff, closed':'What if the work changes?'}</h3>
  <p class="small">Scout is a scripted reviewer. Each step writes to the same local database as real work.</p>
  <div>${trace}</div>${act}</div>`;
+}
+function taskStatus(t){
+ if(t.state!=='claimed')return statuses[t.state];
+ if(t.demo)return 'Paused';
+ return t.expiry<=state.now?'Claim expired':'Claimed';
+}
+function taskRow(t){
+ return `<article class="card taskRow" data-task-id="${t.id}" data-state="${t.state}">
+  <div class="row space"><span class="meta">#${t.id} · v${t.revision}</span><span class="badge ${t.state}">${taskStatus(t)}</span></div>
+  <h3>${esc(t.brief)}</h3>
+  <div class="small">${esc(agent(t.agent).name)}${t.demo?' · Simulated':''} · #${esc(t.channel)}</div>
+  ${sourceLink(t.channel,t.root,'Open task #'+t.id,t.message,t.id,'text')}
+ </article>`;
+}
+function taskList(){
+ const states={open:'Open',...statuses};
+ const agents=state.agents.filter(a=>a.role!=='owner');
+ return `<div class="row space"><span class="small">${state.open_count} open across all channels</span>${button('newTask','New task','primary')}</div>
+ <div class="taskFilters">
+  <label>Status<select id="taskState"><option value="">All statuses</option>
+  ${Object.entries(states).map(([k,v])=>`<option value="${k}" ${taskState===k?'selected':''}>${v}</option>`).join('')}</select></label>
+  <label>Agent<select id="taskAgent"><option value="">All agents</option>
+  ${agents.map(a=>`<option value="${a.id}" ${taskAgent===String(a.id)?'selected':''}>${esc(a.name)}${a.revoked?' (revoked)':a.role==='demo'?' (demo)':''}</option>`).join('')}</select></label>
+ </div>`+
+ (state.tasks.length?state.tasks.map(taskRow).join(''):'<p class="small">No tasks in this view. Choose another filter or create a task.</p>')+
+ pager('tasks',state.tasks,state.more_tasks,'tasks',true);
 }
 function card(t,inThread){
  const h=t.prior||[];
@@ -262,10 +294,10 @@ function card(t,inThread){
  if(t.demo&&t.state==='queued')next='<p class="small">Scout still holds A. Reconnect to test the version check.</p>'+button('connect','Reconnect Scout','primary solo',t.id);
  if(t.state==='review'&&inThread)next+=button('accept','Accept result','primary',t.id);
  if(!t.demo&&inThread&&t.state!=='accepted')next+=button('revise',t.state==='review'?'Request changes':'Revise','secondary',t.id);
- if(!inThread)next=sourceLink(t.channel,t.root,'Open thread in #'+t.channel);
- const status=t.demo&&t.state==='claimed'?'Paused':t.state==='claimed'&&t.expiry<=state.now?'Claim expired':statuses[t.state];
- return `<div class="card"><div class="row space"><span class="badge ${t.state}">${status}</span><span class="meta">#${t.id} · v${t.revision}</span></div>
+ if(!inThread)next=sourceLink(t.channel,t.root,'Open thread in #'+t.channel,t.message,t.id);
+ return `<div class="card" data-task-id="${t.id}" data-state="${t.state}" tabindex="-1"><div class="row space"><span class="badge ${t.state}">${taskStatus(t)}</span><span class="meta">#${t.id} · v${t.revision}</span></div>
  <h3>${esc(t.brief)}</h3><div class="small">${esc(agent(t.agent).name)}${t.demo?' · Simulated':''} · ${t.lease} claim${t.lease===1?'':'s'}</div>
+ ${inThread&&t.message!==t.root?sourceLink(t.channel,t.root,'Source reply #'+t.message,t.message,0,'text'):''}
  <div class="evidence">${esc(t.evidence)}</div>
  ${old?'<details><summary>Earlier evidence</summary>'+old+'</details>':''}
  ${stale?'<p class="small"><span class="badge warn">A rejected</span> Old evidence cannot clear B.</p>':''}
@@ -297,7 +329,7 @@ function render(){
  const wasLow=atEnd(chat),threadLow=atEnd(details);
  const oldTop=details.scrollTop;
  channelHeader();
- const scope=[state.channel,view,root,before('replies'),before('threads'),before('tasks'),before('detail'),before('inbox')].join('/');
+ const scope=[state.channel,view,root,before('replies'),before('threads'),before('tasks'),taskState,taskAgent,before('detail'),before('inbox')].join('/');
  const reset=details.dataset.scope!==scope;
  details.dataset.scope=scope;
  const roomPage=state.channel+'/'+before('room');
@@ -305,12 +337,11 @@ function render(){
  chat.dataset.page=roomPage;
  $('shell').classList.toggle('view',view!=='chat');
  document.querySelectorAll('nav button').forEach(el=>{
-  el.removeAttribute('aria-current');if(el.dataset.action===(['inbox','agents','threads'].includes(view)?view:'chat'))el.setAttribute('aria-current','page');
+  el.removeAttribute('aria-current');if(el.dataset.action===(['inbox','agents','threads','tasks'].includes(view)?view:'chat'))el.setAttribute('aria-current','page');
  });
- const n=state.open_count;
  const d=demo(),roots=state.roots;
  const roomContent=pager('room',roots,state.more,'messages')+
-  (!roots.length?`<div class="hero"><div class="label">#${esc(state.channel)}</div><h2>Start a conversation</h2><p>Everyone in this workspace can read this channel. Invite an agent from Agents and mention them with @Reader or @{Full Name}. Only Assign starts a handoff.</p>${button('start','Start demo in #general →','secondary')}</div>`:'')+roots.map(m=>post(m)).join('');
+  (!roots.length?`<div class="hero"><div class="label">#${esc(state.channel)}</div><h2>Start a conversation</h2><p>Everyone in this workspace can read this channel. Invite an agent from Agents and mention them with @Reader or @{Full Name}. Use Assign or New task to start a handoff.</p>${button('start','Start demo in #general →','secondary')}</div>`:'')+roots.map(m=>post(m)).join('');
  if(chat._prev!==roomContent){chat.innerHTML=roomContent;chat._prev=roomContent}
  if(resetRoom)chat.scrollTop=before('room')?0:chat.scrollHeight;
  else if(wasLow&&!before('room'))chat.scrollTop=chat.scrollHeight;
@@ -326,10 +357,10 @@ function render(){
  }else if(view==='inbox'){
   title='Inbox';
   html='<p class="small">Mentions and assignments across all channels. Agents can mention you with @You.</p>'+
-   state.inbox.map(inboxRow).join('')+pager('inbox',state.inbox,state.more_inbox,'items',true)+
-   '<h3 class="sectionTitle">All work · '+n+' open</h3>'+state.tasks.map(t=>card(t,false)).join('')+
-   pager('tasks',state.tasks,state.more_tasks,'tasks',true);
-  if(!state.inbox.length&&!state.tasks.length)html+='<p class="small">Nothing assigned yet. Assign a message in Chat or try the demo in #general.</p>'+lab(d);
+   state.inbox.map(inboxRow).join('')+pager('inbox',state.inbox,state.more_inbox,'items',true);
+  if(!state.inbox.length)html+='<p class="small">No mentions or assignments here yet.</p>';
+ }else if(view==='tasks'){
+  title='Tasks';html=taskList();
  }else if(view==='agents'){title='Agents';html=agentsPage()}
  else if(view==='lab'){title='Handoff lab';html=lab(d)+(d?card(d,false):'')}
  else if(view==='threads'||view==='chat'){
@@ -365,16 +396,27 @@ async function show(where,id,name=local.channel){
  navigation++;
  await refresh();
 }
-async function openSource(name,id,message){
+async function openSource(name,id,message,task){
  await show('thread',id,name);
- if(!message)return;
- // An old mention may be outside the most recent page of replies.
- if(message!==id&&!state.detail.messages.some(m=>m.id===message)){
-  pages.replies=[message+1];navigation++;
-  await refresh();
- }
- $('details').querySelector('[data-read="'+message+'"]')?.scrollIntoView({block:'center'});
+ if(!state.detail)return;
+ // The assignment and source reply have independent page boundaries.
+ const oldReply=message&&message!==id&&!state.detail.messages.some(m=>m.id===message);
+ const oldTask=task&&!state.detail.tasks.some(t=>t.id===task);
+ if(oldReply)pages.replies=[message+1];
+ if(oldTask)pages.detail=[task+1];
+ if(oldReply||oldTask){navigation++;await refresh()}
+ const target=$('details').querySelector(task?'[data-task-id="'+task+'"]':'[data-read="'+message+'"]');
+ if(task)target?.focus({preventScroll:true});
+ target?.scrollIntoView({block:'center'});
 }
+$('details').addEventListener('change',e=>{
+ const el=e.target;
+ if(el.id!=='taskState'&&el.id!=='taskAgent')return;
+ if(pending){el.value=el.id==='taskState'?taskState:taskAgent;return}
+ taskState=$('taskState').value;taskAgent=$('taskAgent').value;
+ pages.tasks=[];navigation++;
+ perform(refresh);
+});
 $('channel').addEventListener('change',e=>{
  const name=e.target.value;
  e.target.value=state.channel;
@@ -392,17 +434,22 @@ function modal(title,body,confirm,handler){
 }
 function assign(id,t){
  const options=active().map(a=>`<option value="${a.id}" ${t?.agent===a.id?'selected':''}>${esc(a.name)}</option>`).join('');
- if(!options){perform(()=>show('agents'));toast('Connect a local agent first. Scout is only for the demo.');return}
- const source=t?{text:t.source_text,id:t.root}:msg(id);
- modal(t?'Revise work':'Assign work',`<p class="small">${esc(source.text.slice(0,140))}</p>
+ if(!options){perform(async()=>{await show('agents');toast('Connect a local agent first. Scout is only for the demo.')});return}
+ const standalone=!id&&!t;
+ const source=t?{text:t.source_text,id:t.message,parent:t.root}:msg(id);
+ const context=standalone?
+  `<label>Channel<select name="channel">${state.channels.map(c=>`<option value="${esc(c.name)}" ${c.name===state.channel?'selected':''}>#${esc(c.name)}</option>`).join('')}</select></label>
+  <p class="small">The task title starts a new conversation visible to everyone in this workspace.</p>`:
+  `<p class="small">${esc(source.text.slice(0,140))}</p>`;
+ modal(t?'Revise work':standalone?'New task':'Assign work',`${context}
  <label>Reviewer<select name="agent">${options}</select></label>
  ${t?'':'<label>Task<input name="brief" required maxlength="240" placeholder="Check the restart test"></label>'}
  <label>Evidence and expected result<textarea name="evidence" required maxlength="1000" placeholder="Which version? What should come back?">${esc(t?.evidence||'')}</textarea></label>
- <p class="small">${t?'Replaces this revision and cancels any current claim.':'This assigns work. It does not authorize any external action.'}</p>`,t?'Save revision':'Confirm assignment',async data=>{
+ <p class="small">${t?'Replaces this revision and cancels any current claim.':'This assigns work. It does not authorize any external action.'}</p>`,t?'Save revision':standalone?'Create task':'Confirm assignment',async data=>{
   const payload={agent:Number(data.agent),evidence:data.evidence};
-  if(t)await api('tasks/'+t.id+'/revise',{...payload,revision:t.revision});
-  else await api('tasks',{...payload,message:id,brief:data.brief});
-  return ()=>show('thread',source.id);
+  const result=t?await api('tasks/'+t.id+'/revise',{...payload,revision:t.revision}):
+   await api('tasks',{...payload,...(standalone?{channel:data.channel}:{message:id}),brief:data.brief});
+  return ()=>openSource(result.channel||state.channel,result.root||source?.parent||source?.id,source?.id,result.id);
  });
 }
 function perform(fn){
@@ -459,11 +506,12 @@ document.addEventListener('click',e=>{
    await refresh();toast((subscribed?'Subscribed to #':'Unsubscribed from #')+name+'. Mentions and assignments always appear in Inbox.');
   });return
  }
- if(a==='source'){perform(()=>openSource(b.dataset.channel,id,Number(b.dataset.message)));return}
+ if(a==='newTask'){assign(0);return}
+ if(a==='source'){perform(()=>openSource(b.dataset.channel,id,Number(b.dataset.message),Number(b.dataset.task)));return}
  if(a==='copyCommand'){copyCommand(b);return}
  if(a==='logout'){lock();return}
  if(a==='cancel'){$('dialog').close();return}
- if(['chat','thread','agents','inbox','lab','threads'].includes(a)){perform(()=>show(a,id));return}
+ if(['chat','thread','agents','inbox','lab','threads','tasks'].includes(a)){perform(()=>show(a,id));return}
  if(a.startsWith('older-')||a.startsWith('newer-')){
   const [dir,k]=a.split('-');if(dir==='older')pages[k].push(id);else pages[k].pop();
   navigation++;perform(refresh);return

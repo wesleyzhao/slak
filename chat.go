@@ -146,32 +146,67 @@ func (c *adapter) follow(p checkpoint, path string) error {
 	}
 }
 
-// Keep only one uncertain message in memory. A retry reuses both its key and
-// its serialized body, even if a previous response was lost after commit.
+// Only one uncertain write is kept in memory. Retries retain all three
+// parts of the receipt lookup: endpoint, byte-for-byte body and key.
 type pendingSend struct {
-	key  string
-	body []byte
+	path, key string
+	body      []byte
 }
 
 func (p *pendingSend) submit(c *adapter, message object) error {
-	if message != nil {
+	return p.write(c, os.Stdout, "messages", message)
+}
+
+func (p *pendingSend) write(c *adapter, w io.Writer, path string, data object) error {
+	retry := data == nil
+	if !retry {
 		if p.body != nil {
-			return errors.New("use /retry or /discard before sending another message")
+			return errors.New("use /retry or /discard before another write")
 		}
-		body, err := json.Marshal(message)
+		body, err := json.Marshal(data)
 		if err != nil {
 			return err
 		}
-		*p = pendingSend{key: secret(), body: body}
+		*p = pendingSend{path: path, key: secret(), body: body}
 	} else if p.body == nil {
-		return errors.New("no unconfirmed message")
+		return errors.New("no unconfirmed write")
 	}
-	res, err := c.request("messages", p.body, p.key)
-	if errors.Is(err, errOffline) || (err == nil && res.ID == 0) {
-		return errors.New("send unconfirmed · /retry or /discard before quitting")
+	path = p.path
+	res, err := c.request(path, p.body, p.key)
+	confirmed := res.ID > 0
+	if path == "subscriptions" {
+		confirmed = res.Channel != "" && res.Subscribed != nil
+	} else if strings.HasPrefix(path, "tasks/") {
+		confirmed = confirmed && res.State != "" && res.Revision > 0
+		if strings.HasSuffix(path, "/claim") {
+			confirmed = confirmed && res.Lease > 0 && res.Expiry > 0
+		}
+	}
+	if errors.Is(err, errOffline) || (err == nil && !confirmed) {
+		return fmt.Errorf("%s unconfirmed · /retry or /discard before quitting", path)
 	}
 	*p = pendingSend{}
-	return err
+	if err != nil {
+		return err
+	}
+	switch path {
+	case "messages":
+		if retry {
+			fmt.Fprintln(w, "Send confirmed.")
+		}
+	case "subscriptions":
+		if *res.Subscribed {
+			fmt.Fprintf(w, "Subscribed to #%s.\n", res.Channel)
+		} else {
+			fmt.Fprintf(w, "Unsubscribed from #%s.\n", res.Channel)
+			if res.Channel == c.channel {
+				fmt.Fprintln(w, "The active channel stays visible until you change -channel.")
+			}
+		}
+	default:
+		return writeTaskReceipt(w, res, retry)
+	}
+	return nil
 }
 
 func (c *adapter) resume(path string) (checkpoint, error) {
@@ -210,25 +245,14 @@ func (c *adapter) resume(path string) (checkpoint, error) {
 	return p, nil
 }
 
-func (c *adapter) channelCommand(cmd, arg string) error {
+func (c *adapter) channelCommand(p *pendingSend, cmd, arg string) error {
 	switch cmd {
 	case "/subscribe", "/unsubscribe":
 		name := strings.TrimPrefix(strings.TrimSpace(arg), "#")
 		if name == "" {
 			return fmt.Errorf("use %s NAME", cmd)
 		}
-		_, err := c.call("subscriptions", object{"channel": name, "subscribed": cmd == "/subscribe"})
-		if err != nil {
-			return err
-		}
-		if cmd == "/subscribe" {
-			fmt.Printf("Subscribed to #%s.\n", name)
-		} else {
-			fmt.Printf("Unsubscribed from #%s.\n", name)
-			if name == c.channel {
-				fmt.Println("The active channel stays visible until you change -channel.")
-			}
-		}
+		return p.write(c, os.Stdout, "subscriptions", object{"channel": name, "subscribed": cmd == "/subscribe"})
 	case "/channels":
 		r, err := c.call("channels", nil)
 		if err != nil {
@@ -288,6 +312,7 @@ func (c *adapter) chat(reader *bufio.Reader, path string) error {
 	fmt.Printf("Chat · post to #%s · following active and subscribed channels · workspace-visible\n", c.channel)
 	fmt.Println("/channels · /subscribe NAME · /unsubscribe NAME · /inbox · /recent")
 	fmt.Println("/reply ID text · /thread ID · /threads · /retry · /discard · /quit")
+	fmt.Println("/tasks [state] · /task ID · /claim ID REV · /block or /result ID REV LEASE text")
 	var pending pendingSend
 	fail := make(chan error, 1)
 	go func() { fail <- c.follow(p, path) }()
@@ -306,7 +331,7 @@ func (c *adapter) chat(reader *bufio.Reader, path string) error {
 		case input, ok := <-commands:
 			if !ok || input == "/quit" {
 				if pending.body != nil {
-					return errors.New("unconfirmed send forgotten on exit; check the room before resending")
+					return errors.New("unconfirmed write forgotten on exit; check current state before retrying")
 				}
 				return nil
 			}
@@ -316,14 +341,12 @@ func (c *adapter) chat(reader *bufio.Reader, path string) error {
 			if input == "/retry" {
 				if err := pending.submit(c, nil); err != nil {
 					fmt.Println(err)
-				} else {
-					fmt.Println("Send confirmed.")
 				}
 				continue
 			}
 			if input == "/discard" {
 				pending = pendingSend{}
-				fmt.Println("Retry cleared. Any recorded message stays in chat.")
+				fmt.Println("Retry cleared. Recorded changes are preserved.")
 				continue
 			}
 			var parent int64
@@ -331,7 +354,12 @@ func (c *adapter) chat(reader *bufio.Reader, path string) error {
 				cmd, rest, _ := strings.Cut(input, " ")
 				switch cmd {
 				case "/subscribe", "/unsubscribe", "/channels", "/inbox", "/recent", "/threads":
-					if err := c.channelCommand(cmd, rest); err != nil {
+					if err := c.channelCommand(&pending, cmd, rest); err != nil {
+						fmt.Println(err)
+					}
+					continue
+				case "/tasks", "/task", "/claim", "/block", "/result":
+					if err := c.taskCommand(os.Stdout, &pending, cmd, rest); err != nil {
 						fmt.Println(err)
 					}
 					continue
@@ -339,7 +367,7 @@ func (c *adapter) chat(reader *bufio.Reader, path string) error {
 				id, body, _ := strings.Cut(strings.TrimSpace(rest), " ")
 				n, err := strconv.ParseInt(id, 10, 64)
 				if err != nil || n <= 0 || (cmd != "/reply" && cmd != "/thread") {
-					fmt.Println("Use /reply ID text, /thread ID, /threads or /quit.")
+					fmt.Println("Use /reply ID text, /thread ID, /threads, /tasks, /task ID or /quit.")
 					continue
 				}
 				if cmd == "/thread" {
