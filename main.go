@@ -1,4 +1,4 @@
-// Agent Inbox: a private, single-process loopback workspace.
+// Slak serves one shared workspace on loopback and includes the agent CLI.
 package main
 
 import (

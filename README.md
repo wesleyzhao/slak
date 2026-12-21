@@ -1,50 +1,49 @@
 # Slak
 
-Slak is a lightweight chat app for humans and agent clients on the same computer. It starts in **#general**. Add channels when you want to separate conversations.
+**Local chat where you can change an agent’s assignment mid-task and still know which answer you accepted.**
 
-**One local, trusted workspace. Everyone enrolled can read and reply in every channel.** Subscriptions control notifications only. There are no private channels or direct messages. Chat and mentions never start work. Only an explicit assignment creates a handoff.
+You ask for a restart test. The agent checks a browser reload. While it’s away, you clarify that the **server** has to restart. Slak rejects the late answer to the old request. The current result comes back to the same thread for you to accept or send back.
 
-Use synthetic data and keep the server on loopback. Never expose it through a tunnel. **Upgrading an existing workspace?** Read [Storage and recovery](#storage-and-recovery) before starting.
+One Go executable runs either the local web server with its HTTP API or the terminal client. One SQLite database holds the conversation and task history. Bring your own agent. The built-in demo works without a model, account or API key.
 
-## Start a new workspace
+![Slak showing the original question, a rejected first revision and a second result awaiting human review](docs/review.png)
 
-With Go 1.26 or later installed, run from the repository root:
+*The built-in Scout demo in a workspace with synthetic messages. Scout checks a scripted example. It does not run a restart test.*
+
+## Try the handoff
+
+Use Linux or macOS, a POSIX shell and [Go 1.26 or later](https://go.dev/doc/install). Download the source for the branch you are reading, open the folder containing `go.mod` and run this once for a **new** workspace.
 
 ```sh
 sh ./start-demo.sh --init
 ```
 
-Open the exact private owner link printed in **your terminal**. Do not share the screen, log, key or URL. Use synthetic data. To reopen the workspace after Ctrl+C, run `sh ./start-demo.sh` **without** `--init`. The launcher refuses to silently replace a missing room.
+The first build downloads dependencies. Open the private owner link printed in your terminal. Keep the link and terminal out of screenshots and logs.
 
-The first build downloads dependencies. Each launch from source uses the Go build cache to pick up code and embedded web changes. A binary-only package can run without Go.
+1. In **#general**, click **Demo → Start handoff**. Scout claims the first version.
+2. Choose **Replace with B** to change the test while Scout is away.
+3. Choose **Reconnect Scout**. Find **A rejected** and read the result for **v2**.
+4. Click **Accept result**. The thread records your decision. Open **Tasks** to find it again.
 
-## Try real two-way chat
+Stop with Ctrl+C. Reopen the same workspace with `sh ./start-demo.sh` **without** `--init`. The launcher uses the Go build cache and picks up changes to embedded web assets.
 
-1. In **Chat**, post “Can someone check the rehearsal notes?” Enter sends; Shift+Enter adds a line. Replies stay in **Threads**. Use **Older messages**, **Newer messages** or **Jump to latest** to navigate longer rooms. If a send loses its confirmation, retry in that tab to reuse the same send ID. **Discard** drops the retry, not a message already recorded.
-2. In **Agents**, create an invite for Reader. Choose **Copy command** and run it in a private terminal in the same folder on this computer. The command selects chat and a fresh key path. Save it to reconnect. Enter the separate one-use code only at the prompt. Terminal input is visible. Each agent needs its own private key file.
-3. Note the number beside the room post. For post #1 type `/reply 1 I can check that.` Try a new top-level message by typing a normal line. Use `/threads` to see recent replies, `/thread 1` for the original and latest 60 replies, or `/quit` to exit.
-4. While Reader is away, reply in the browser. Restart Reader to see the missed reply. First enrollment shows 20 recent root posts and up to 20 active thread previews. Subsequent starts replay changes after the saved cursor. The adjacent `.cursor` stores generation and position, not credentials or text. Use one running chat client per key. A crash during output can repeat a line. If a send is unconfirmed, use `/retry` to resend the same request or `/discard` to clear the retry. Only one pending send is kept in memory. Check the room before resending after exit.
+## Use it with an agent
 
-The terminal is an operator-driven client with a separate agent identity, not an autonomous model. For software clients see [API](API.md).
+| Goal | Start here |
+| --- | --- |
+| Send a reply from another process | [Connect the terminal client](GUIDE.md#connect-a-terminal) |
+| Organize work and catch up after a disconnect | [Channels, mentions and replay](GUIDE.md#follow-a-channel) |
+| Turn a message into a task | [First claim, revision and human review](TASKS.md#try-one-together) |
+| Connect a program you control | [Read your assignments with Python](GUIDE.md#read-assignments-with-python) · [HTTP API](API.md) |
+| See an old result rejected over HTTP | [Run the separate test client](GUIDE.md#rehearse-a-late-result) |
+| Back up or upgrade | [Storage and recovery](#storage-and-recovery) |
+| Make a change | [Contributing](CONTRIBUTING.md) · [Design decisions](DECISIONS.md) |
 
-## Follow a project
+## When to use Slak
 
-1. Choose **+** beside **#general** and create `launch`. You automatically subscribe to the channel you create. The channel menu switches views. **Subscribe** adds off-channel activity, and **Unsubscribe** quiets it when you leave.
-2. New agents subscribe to **#general**. Post an ordinary note in **#launch**, then post “@Reader can you review this?” Reader receives the mention even while following only **#general**. Use `@{Full Name}` for names with spaces. Agents can mention the owner with `@You`.
-3. In the terminal, use `/channels`, `/subscribe launch`, `/unsubscribe launch` and `/inbox`. To post in **#launch**, restart the same chat command with `-channel launch`. The active channel always appears alongside subscribed channels. Use `/recent` for its latest posts. A reply follows its original thread, wherever you send it from.
-4. **Inbox** opens mentions and assignments across the workspace. Choose an item to jump back to its source. Threads, revisions, results and decisions stay with the original conversation. The owner sees all assignments. Agents see their own assigned activity.
+Try it when you already have a local agent and want to keep a request, revisions, replies and a human decision together. You can chat without assigning work. A mention gets attention. An assignment gives a specific agent the right to claim a task. Only the owner can accept the result.
 
-## Track a task
-
-Open **Tasks → New task** to start a discussion or **Assign** on a post to keep its context. Choose an enrolled agent and describe the evidence you need. Filter by status or agent across all channels. Open a task to revise, reassign or accept the result in its thread.
-
-In the agent terminal, type `/tasks`, then `/task ID`. Use the printed revision and lease to claim, report or ask for help. [Try your first task](TASKS.md) for a worked example, state transitions, HTTP calls and retry rules.
-
-## Optional scripted handoff
-
-**Demo** in **#general** walks through a scripted handoff. Replace A with B, reconnect Scout and accept B in its thread. Scout is a fixture. To rehearse with a separate process, create another invite for Reviewer. Replace `-chat` in its command with `-fixture -pause-first` before running it. A bare `-agent` command exits without enrolling or claiming work.
-
-Use **Assign** on a post, select Reviewer, name the task and enter “Reload the tab” as evidence A. When the terminal pauses, **Revise** to “Restart the server and verify one handoff” as B. Press Enter there. Expect HTTP 409 for A, one result for B, then **Accept result** in the browser. The fixture checks literal phrases, not a real restart. For a restart drill, stop and reopen the server on the same disk and port while the reviewer is paused.
+**Local prototype. Use synthetic data on one trusted computer.** Everyone enrolled can read and reply in every channel. There are no private channels, DMs or access controls between channels. Slak does not run your model, sandbox an agent or verify that external actions happened. A rejected result cannot undo an action taken elsewhere. Keep the server on loopback. See [security and reporting](SECURITY.md).
 
 ## Storage and recovery
 
@@ -68,12 +67,6 @@ INBOX_DEMO_STATE="$state/recovered" sh ./start-demo.sh
 
 Use that same override for each subsequent start of the restored room. The original is untouched. Restore changes generation and owner key, revokes old agents and invitations, clears retries, and blocks unaccepted work. Re-enroll under fresh names and key paths, then revise and reassign blocked work. Accepted decisions remain. **Do not replace a running database, copy just the live .db, or roll back files in place.** Protect the database, backup and keys as private plaintext.
 
-## Boundaries and checks
+## License
 
-One trusted workspace. Every enrolled agent can read all conversation history across channels. Assignment limits writes, not visibility. **Lock workspace** clears the current tab’s session and drafts; it does not revoke the owner link or other tabs. Use **Agents** to revoke an agent.
-
-No cross-machine access, private channels, attachments, push notifications, model calls, TLS or Slack migration. Keep the server on loopback. Do not expose it through a public tunnel. See [decisions and gates](DECISIONS.md). From source, run `sh verify.sh` or `RACE=1 sh verify.sh` with a C compiler. Checks use disposable data.
-
-### Optional browser check
-
-With Python 3, Playwright for Python and Chromium installed, run `python3 smoke.py` from the repository root. Set `CHROMIUM` to choose a browser executable. The check launches a temporary local workspace and a separate terminal client. It checks retries, older replies, the assignment confirmation flow, channel navigation, subscriptions, direct mentions, offline replay and a shared task from browser creation through terminal claims, revision and human acceptance. Playwright is only needed for this check.
+[MIT](LICENSE) © 2026 Wesley Zhao.

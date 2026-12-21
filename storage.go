@@ -78,8 +78,8 @@ type schemaReader interface {
 	QueryRow(string, ...any) *sql.Row
 }
 
-// Validate required columns, integrity and write readiness instead of treating
-// a successful driver Ping as proof that we can commit a message.
+// Check required columns, basic integrity and foreign keys. The separate
+// ready check exercises a write transaction without committing changes.
 func checkSchema(db schemaReader) error {
 	var result string
 	if e := db.QueryRow("PRAGMA quick_check").Scan(&result); e != nil || result != "ok" {
