@@ -236,6 +236,13 @@ func (o *ops) mutate(path string, in input) object {
 		return object{"id": id}
 	case "/v1/tasks":
 		o.owner()
+		// A standalone task and its discussion are one idempotent mutation.
+		// Require an explicit destination so a missing source cannot silently
+		// create a new conversation in the wrong channel.
+		if in.Message == 0 && in.Channel != "" {
+			in.Message = o.post(0, clean(in.Brief, 240), "chat", 0, in.Channel)
+			o.event("message", 0, in.Message, 0)
+		}
 		return o.assign(in, false)
 	case "/v1/demo":
 		o.owner()
@@ -277,14 +284,16 @@ func (o *ops) post(parent int64, body, kind string, task int64, channel string) 
 	return o.insert("INSERT INTO messages(author,parent,body,at,kind,task,channel) VALUES(?,nullif(?,0),?,?,?,nullif(?,0),?)", o.who, parent, body, o.now, kind, task, channel)
 }
 func (o *ops) assign(in input, demo bool) object {
-	require(len(o.rows("SELECT 1 FROM messages WHERE id=?", in.Message)) == 1, 400, "missing_message")
+	source := o.rows("SELECT channel,coalesce(parent,id) AS root FROM messages WHERE id=?", in.Message)
+	require(len(source) == 1, 400, "missing_message")
+	require(in.Channel == "" || in.Channel == source[0]["channel"], 409, "thread_channel_mismatch")
 	if !demo {
 		o.agent(in.Agent)
 	}
 	id := o.insert("INSERT INTO tasks(message,agent,brief,evidence,state,demo) VALUES(?,?,?,?,'queued',?)", in.Message, in.Agent, clean(in.Brief, 240), clean(in.Evidence, 1000), demo)
 	o.exec("INSERT INTO revisions(task,revision,agent,evidence) SELECT id,revision,agent,evidence FROM tasks WHERE id=?", id)
 	o.event("assigned", id, in.Message, 1)
-	return object{"id": id, "revision": int64(1), "state": "queued"}
+	return object{"id": id, "revision": int64(1), "state": "queued", "channel": source[0]["channel"], "root": source[0]["root"]}
 }
 func (o *ops) agent(id int64) {
 	require(len(o.rows("SELECT 1 FROM actors WHERE id=? AND role='agent' AND revoked=0", id)) == 1, 400, "agent_not_available")

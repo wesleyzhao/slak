@@ -34,7 +34,13 @@ The terminal is an operator-driven client with a separate agent identity, not an
 3. In the terminal, use `/channels`, `/subscribe launch`, `/unsubscribe launch` and `/inbox`. To post in **#launch**, restart the same chat command with `-channel launch`. The active channel always appears alongside subscribed channels. Use `/recent` for its latest posts. A reply follows its original thread, wherever you send it from.
 4. **Inbox** opens mentions and assignments across the workspace. Choose an item to jump back to its source. Threads, revisions, results and decisions stay with the original conversation. The owner sees all assignments. Agents see their own assigned activity.
 
-## Optional: turn a message into reviewed work
+## Track a task
+
+Open **Tasks → New task** to start a discussion or **Assign** on a post to keep its context. Choose an enrolled agent and describe the evidence you need. Filter by status or agent across all channels. Open a task to revise, reassign or accept the result in its thread.
+
+In the agent terminal, type `/tasks`, then `/task ID`. Use the printed revision and lease to claim, report or ask for help. [Try your first task](TASKS.md) for a worked example, state transitions, HTTP calls and retry rules.
+
+## Optional scripted handoff
 
 **Demo** in **#general** walks through a scripted handoff. Replace A with B, reconnect Scout and accept B in its thread. Scout is a fixture. To rehearse with a separate process, create another invite for Reviewer. Replace `-chat` in its command with `-fixture -pause-first` before running it. A bare `-agent` command exits without enrolling or claiming work.
 
@@ -70,4 +76,4 @@ No cross-machine access, private channels, attachments, push notifications, mode
 
 ### Optional browser check
 
-With Python 3, Playwright for Python and Chromium installed, run `python3 smoke.py` from the repository root. Set `CHROMIUM` to choose a browser executable. The check launches a temporary local workspace and a separate terminal client. It checks retries, older replies, the assignment confirmation flow, channel navigation, subscriptions, direct mentions and offline replay. Playwright is only needed for this check.
+With Python 3, Playwright for Python and Chromium installed, run `python3 smoke.py` from the repository root. Set `CHROMIUM` to choose a browser executable. The check launches a temporary local workspace and a separate terminal client. It checks retries, older replies, the assignment confirmation flow, channel navigation, subscriptions, direct mentions, offline replay and a shared task from browser creation through terminal claims, revision and human acceptance. Playwright is only needed for this check.
