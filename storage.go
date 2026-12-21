@@ -24,7 +24,7 @@ func (d *heldDB) Close() error {
 // One process per local workspace. The kernel drops this lock on exit,
 // including SIGKILL. It intentionally does not depend on deleting a PID file.
 func acquire(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -59,9 +59,19 @@ func writeKey(path, key string) error {
 	return errors.Join(we, f.Sync(), f.Close())
 }
 func accessDB(path string) (*heldDB, error) {
+	return openStorage(path, false)
+}
+
+func openStorage(path string, existing bool) (*heldDB, error) {
 	lock, err := acquire(path)
 	if err != nil {
 		return nil, err
+	}
+	if existing {
+		if err := checkBeforeOpen(path); err != nil {
+			lock.Close()
+			return nil, err
+		}
 	}
 	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw&_pragma=trusted_schema(0)&_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"}
 	db, e := sql.Open("sqlite", u.String())
@@ -180,12 +190,19 @@ func restoreTo(source, dest string) error {
 			return errors.New("use an offline snapshot produced by -backup, not a live database")
 		}
 	}
-	u := url.URL{Scheme: "file", Path: src, RawQuery: "mode=ro&immutable=1&_pragma=trusted_schema(0)"}
-	input, e := sql.Open("sqlite", u.String())
+	lock, e := acquire(src)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	input, e := offlineDB(src)
 	if e != nil {
 		return e
 	}
 	defer input.Close()
+	if _, e = publicVersion(input); e != nil {
+		return e
+	}
 	if e = checkSchema(input); e != nil {
 		return e
 	}
