@@ -58,7 +58,25 @@ func main() {
 	restore := flag.String("restore", "", "restore a private snapshot into a fresh -db path")
 	chat := flag.Bool("chat", false, "interactive local chat (requires -agent)")
 	channel := flag.String("channel", "", "active chat channel (default general)")
+	var checks []string
+	flag.Func("preflight", "check a stopped private database or snapshot without opening a server", func(path string) error {
+		checks = append(checks, path)
+		return nil
+	})
 	flag.Parse()
+	if flag.NArg() != 0 || len(checks) > 1 || len(checks) == 1 && flag.NFlag() != 1 {
+		fmt.Fprintln(os.Stderr, "use -preflight FILE alone, or specify valid workspace flags")
+		os.Exit(2)
+	}
+	if len(checks) == 1 {
+		report, err := preflight(checks[0])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(report)
+		return
+	}
 	if *channel != "" && !*chat {
 		log.Fatal("-channel requires -chat")
 	}
@@ -146,7 +164,7 @@ func openWorkspace(path string, initDB, snapshot bool) (*app, string, error) {
 		}
 		key = string(b)
 	}
-	db, e := accessDB(abs)
+	db, e := openStorage(abs, !initDB)
 	if e != nil {
 		return nil, "", e
 	}
@@ -195,7 +213,7 @@ func openWorkspace(path string, initDB, snapshot bool) (*app, string, error) {
 	if e = migrateChannels(tx); e != nil {
 		return nil, "", e
 	}
-	if _, e = tx.Exec("CREATE INDEX IF NOT EXISTS message_parent_id ON messages(parent,id); CREATE INDEX IF NOT EXISTS message_replies ON messages(id DESC) WHERE parent IS NOT NULL; CREATE INDEX IF NOT EXISTS task_by_message ON tasks(message,id); CREATE INDEX IF NOT EXISTS result_by_message ON revisions(result)"); e != nil {
+	if _, e = tx.Exec(startupIndexes); e != nil {
 		return nil, "", e
 	}
 	if e = tx.Commit(); e != nil {

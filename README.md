@@ -46,7 +46,9 @@ Use one local filesystem, one server, one owner. The default launcher directory 
 
 **Upgrading a single-room database (schema 1)**
 
-Stop the server and take an offline snapshot first using the backup command below. Keep the old binary with that snapshot if you might return to the previous version. Start the new source with `sh ./start-demo.sh` without initialization. This upgrades the database in one transaction to schema 2. Existing history becomes **#general**. IDs, credentials, event order, decisions and retry receipts stay intact. Existing users subscribe to **#general**. Old posts do not generate new mentions.
+Follow the [offline upgrade guide](UPGRADE.md) before changing versions. Verify the source build and run the candidate's `./inbox -preflight FILE` on a cleanly stopped private database or offline snapshot. An unfamiliar schema or an unverified source is a stop condition. A recognized schema alone cannot establish compatibility with a different build or identity model.
+
+Use the preserved old release to back up the stopped workspace and rehearse recovery. Keep the old binary with that snapshot if you might return to the previous version. Start the new source with `sh ./start-demo.sh` without initialization. This upgrades the database in one transaction to schema 2. Existing history becomes **#general**. IDs, credentials, event order, decisions and retry receipts stay intact. Existing users subscribe to **#general**. Old posts do not generate new mentions.
 
 Update clients together and reload browser tabs. Older servers reject the upgraded schema. To return to the old version, use its restore command with the original snapshot and a fresh destination. Later work will remain only in the upgraded workspace.
 
