@@ -57,7 +57,14 @@ func main() {
 	backup := flag.String("backup", "", "write a new private snapshot from a stopped workspace")
 	restore := flag.String("restore", "", "restore a private snapshot into a fresh -db path")
 	chat := flag.Bool("chat", false, "interactive local chat (requires -agent)")
+	channel := flag.String("channel", "", "active chat channel (default general)")
 	flag.Parse()
+	if *channel != "" && !*chat {
+		log.Fatal("-channel requires -chat")
+	}
+	if *channel == "" {
+		*channel = "general"
+	}
 	if *agentURL == "" && (*chat || *fixtureMode) || *agentURL != "" && *chat == *fixtureMode {
 		log.Fatal("choose exactly one client mode with -agent: -chat or -fixture")
 	}
@@ -85,7 +92,7 @@ func main() {
 		if *initDB {
 			log.Fatal("-init belongs to the server, not the adapter")
 		}
-		if err := runAdapter(*agentURL, *keyPath, *pause, *chat); err != nil {
+		if err := runAdapter(*agentURL, *keyPath, *pause, *chat, *channel); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -114,6 +121,10 @@ func main() {
 	}
 }
 func openDB(path string, initDB bool) (*app, string, error) {
+	return openWorkspace(path, initDB, false)
+}
+
+func openWorkspace(path string, initDB, snapshot bool) (*app, string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, "", err
@@ -146,13 +157,16 @@ func openDB(path string, initDB bool) (*app, string, error) {
 		}
 	}()
 	a := &app{db: db, wake: make(chan struct{})}
+	tx, e := db.Begin()
+	if e != nil {
+		return nil, "", e
+	}
+	defer tx.Rollback()
 	if initDB {
-		tx, e := db.Begin()
+		schema, e := files.ReadFile("schema.sql")
 		if e != nil {
 			return nil, "", e
 		}
-		defer tx.Rollback()
-		schema, _ := files.ReadFile("schema.sql")
 		if _, e = tx.Exec(string(schema)); e != nil {
 			return nil, "", e
 		}
@@ -162,25 +176,29 @@ func openDB(path string, initDB bool) (*app, string, error) {
 		if _, e = tx.Exec("INSERT INTO actors(id,name,role,digest) VALUES(1,'You','owner',?),(2,'Scout','demo',NULL)", hash(key)); e != nil {
 			return nil, "", e
 		}
-		if e = tx.Commit(); e != nil {
-			return nil, "", e
-		}
 	}
-	var version, foreign, syncMode int
+	var foreign, syncMode int
 	var digest, mode string
-	if db.QueryRow("PRAGMA user_version").Scan(&version) != nil || version != 1 || db.QueryRow("SELECT generation FROM meta").Scan(&a.gen) != nil || db.QueryRow("SELECT digest FROM actors WHERE id=1 AND role='owner'").Scan(&digest) != nil || digest != hash(key) {
+	if tx.QueryRow("SELECT generation FROM meta").Scan(&a.gen) != nil || tx.QueryRow("SELECT digest FROM actors WHERE id=1 AND role='owner'").Scan(&digest) != nil || digest != hash(key) {
 		return nil, "", errors.New("wrong owner key or unsupported database")
 	}
-	if db.QueryRow("SELECT count(*) FROM revisions").Scan(&version) != nil {
-		return nil, "", errors.New("missing revision history schema")
-	}
-	if db.QueryRow("PRAGMA journal_mode").Scan(&mode) != nil || mode != "wal" || db.QueryRow("PRAGMA synchronous").Scan(&syncMode) != nil || syncMode < 2 || db.QueryRow("PRAGMA foreign_keys").Scan(&foreign) != nil || foreign != 1 {
+	if tx.QueryRow("PRAGMA journal_mode").Scan(&mode) != nil || mode != "wal" || tx.QueryRow("PRAGMA synchronous").Scan(&syncMode) != nil || syncMode < 2 || tx.QueryRow("PRAGMA foreign_keys").Scan(&foreign) != nil || foreign != 1 {
 		return nil, "", errors.New("SQLite safety settings unavailable")
 	}
-	if e = checkSchema(db.DB); e != nil {
+	if e = checkSchema(tx); e != nil {
 		return nil, "", e
 	}
-	if _, e = db.Exec("CREATE INDEX IF NOT EXISTS message_parent_id ON messages(parent,id); CREATE INDEX IF NOT EXISTS message_replies ON messages(id DESC) WHERE parent IS NOT NULL; CREATE INDEX IF NOT EXISTS task_by_message ON tasks(message,id); CREATE INDEX IF NOT EXISTS result_by_message ON revisions(result)"); e != nil {
+	if snapshot {
+		success = true
+		return a, key, nil
+	}
+	if e = migrateChannels(tx); e != nil {
+		return nil, "", e
+	}
+	if _, e = tx.Exec("CREATE INDEX IF NOT EXISTS message_parent_id ON messages(parent,id); CREATE INDEX IF NOT EXISTS message_replies ON messages(id DESC) WHERE parent IS NOT NULL; CREATE INDEX IF NOT EXISTS task_by_message ON tasks(message,id); CREATE INDEX IF NOT EXISTS result_by_message ON revisions(result)"); e != nil {
+		return nil, "", e
+	}
+	if e = tx.Commit(); e != nil {
 		return nil, "", e
 	}
 	if !ready(db.DB) {
@@ -245,7 +263,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := hash(strings.TrimPrefix(auth, "Bearer "))
-	if r.Method == "GET" && (path == "/v1/state" || path == "/v1/work" || path == "/v1/events" || path == "/v1/messages" || path == "/v1/threads" || strings.HasPrefix(path, "/v1/threads/")) {
+	if r.Method == "GET" && (path == "/v1/channels" || path == "/v1/inbox" || path == "/v1/state" || path == "/v1/work" || path == "/v1/events" || path == "/v1/messages" || path == "/v1/threads" || strings.HasPrefix(path, "/v1/threads/")) {
 		a.read(w, r, digest)
 		return
 	}

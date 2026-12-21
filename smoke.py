@@ -1,7 +1,9 @@
 """Optional browser + CLI smoke test. Run python3 smoke.py with Playwright Chromium."""
 
+import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import tempfile
@@ -173,6 +175,86 @@ def check_assignment(page, api):
     assert len(api.get("state").json()["tasks"]) == 1
 
 
+def check_channels(page, api, reader):
+    click(page, 'nav [data-action="chat"]')
+    click(page, '[data-action="createChannel"]')
+    page.locator('#modal input[name="name"]').fill("launch")
+    click(page, "#confirm")
+    channel = page.locator("#channel")
+    expect(channel).to_have_value("launch")
+    post(page, "Local plans")
+    root = api.get("messages?channel=launch").json()["messages"][0]["id"]
+    post(page, "@Reader please respond")
+    assert "Local plans" not in reader.through("please respond")
+
+    click(page, f'#chat [data-action="assign"][data-id="{root}"]')
+    page.locator('#modal input[name="brief"]').fill("Check launch")
+    page.locator('#modal textarea[name="evidence"]').fill("Local plans")
+    click(page, "#confirm")
+    assigned = reader.through("Check launch")
+    assert "#launch" in assigned and f"/thread {root}" in assigned
+
+    click(page, '[data-action="subscribe"]')
+    expect(page.locator('[data-action="subscribe"]')).to_have_attribute("aria-pressed", "false")
+    channel.select_option("general")
+    idle(page)
+    page.locator("#chat").get_by_text("Rehearsal", exact=True).wait_for()
+    reader.send(f"/reply {root} Quiet reply")
+    reader.send(f"/reply {root} @You ready")
+    click(page, 'nav [data-action="inbox"]')
+    source = f'#details [data-action="source"][data-channel="launch"][data-id="{root}"]'
+    page.locator("#details").get_by_text("@You ready", exact=False).first.wait_for()
+    expect(page.locator("#chat")).not_to_contain_text("Local plans")
+    expect(page.locator("#details")).not_to_contain_text("Quiet reply")
+    reply = api.get(f"threads/{root}").json()["messages"][-1]["id"]
+    click(page, f'{source}[data-message="{reply}"]')
+    expect(channel).to_have_value("launch")
+    page.locator("#details").get_by_text("@You ready", exact=True).wait_for()
+
+    reader.send("/subscribe launch")
+    reader.through("Subscribed to #launch.")
+    post(page, "Now following")
+    reader.through("Now following")
+    reader.send("/unsubscribe launch")
+    reader.through("Unsubscribed from #launch.")
+
+
+def disconnect(api, tmp, reader):
+    # Wait for the last displayed batch to reach disk before stopping the CLI.
+    cursor = api.get("messages").json()["cursor"]
+    deadline = time.monotonic() + 5
+    while json.loads((tmp / "reader.key.cursor").read_text())["cursor"] < cursor:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    reader.send("/quit")
+    assert reader.child.wait(timeout=5) == 0
+
+
+def check_replay(page, api, client, tmp, reader):
+    disconnect(api, tmp, reader)
+    # Cross a 100-event boundary with unrelated posts, direct mentions and regular chat.
+    expected = []
+    for i in range(103):
+        other = i % 2 == 1
+        mention = other and i % 5 == 0
+        text = ("@Reader " if mention else "") + f"Replay-{i}"
+        payload = {"channel": "launch" if other else "general", "text": text}
+        response = api.post("messages", data=payload, headers={"Idempotency-Key": str(uuid.uuid4())})
+        assert response.ok
+        if not other or mention:
+            expected.append(str(i))
+    with running(client + ["-chat"]) as child:
+        resumed = Chat(child)
+        history = resumed.through("Replay-102")
+        assert re.findall(r"Replay-(\d+)", history) == expected
+        disconnect(api, tmp, resumed)
+
+    with running(client + ["-chat", "-channel", "launch"]) as child:
+        Chat(child).send("Terminal launch")
+        page.locator("#chat").get_by_text("Terminal launch", exact=True).wait_for()
+        expect(page.locator("#chat")).not_to_contain_text("Replay-102")
+
+
 def run(pw, tmp):
     env = dict(os.environ, INBOX_DEMO_STATE=str(tmp), INBOX_DEMO_LISTEN="127.0.0.1:0")
     with running(["sh", "./start-demo.sh", "--init"], env=env) as server:
@@ -198,6 +280,8 @@ def run(pw, tmp):
             invite(page, base, reader)
             check_unread(page, api, reader)
             check_assignment(page, api)
+            check_channels(page, api, reader)
+            check_replay(page, api, client, tmp, reader)
         api.dispose()
         browser.close()
 

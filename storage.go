@@ -73,18 +73,23 @@ func accessDB(path string) (*heldDB, error) {
 	return &heldDB{db, lock}, nil
 }
 
+type schemaReader interface {
+	Query(string, ...any) (*sql.Rows, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
 // Validate required columns, integrity and write readiness instead of treating
 // a successful driver Ping as proof that we can commit a message.
-func checkSchema(db *sql.DB) error {
+func checkSchema(db schemaReader) error {
 	var result string
 	if e := db.QueryRow("PRAGMA quick_check").Scan(&result); e != nil || result != "ok" {
 		return errors.New("SQLite integrity check failed")
 	}
 	var version int
-	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil || version != 1 {
+	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil || (version != 1 && version != 2) {
 		return errors.New("unknown schema version")
 	}
-	for _, query := range []string{
+	queries := []string{
 		"SELECT generation FROM meta",
 		"SELECT id,name,role,revoked,digest FROM actors",
 		"SELECT digest,name,expiry FROM invites",
@@ -94,7 +99,19 @@ func checkSchema(db *sql.DB) error {
 		"SELECT id,at,actor,kind,task,message,revision FROM events",
 		"SELECT actor,key,fingerprint,response FROM receipts",
 		"SELECT task,revision,agent,evidence,result FROM revisions",
-	} {
+	}
+	if version == 2 {
+		var n int
+		if e := db.QueryRow("SELECT 1 FROM channels WHERE name='general'").Scan(&n); e != nil {
+			return errors.New("missing general channel")
+		}
+		queries = append(queries,
+			"SELECT channel FROM messages",
+			"SELECT actor,channel FROM subscriptions",
+			"SELECT message,actor FROM mentions",
+		)
+	}
+	for _, query := range queries {
 		rows, e := db.Query(query + " LIMIT 0")
 		if e != nil {
 			return fmt.Errorf("schema incomplete: %w", e)
@@ -124,7 +141,8 @@ func ready(db *sql.DB) bool {
 	return true
 }
 func backupTo(source, dest string) error {
-	a, _, e := openDB(source, false)
+	// Allow a pre-upgrade snapshot without changing the source schema.
+	a, _, e := openWorkspace(source, false, true)
 	if e != nil {
 		return e
 	}
@@ -188,6 +206,9 @@ func restoreTo(source, dest string) error {
 		return e
 	}
 	defer tx.Rollback()
+	if e = migrateChannels(tx); e != nil {
+		return e
+	}
 	key := secret()
 	if _, e = tx.Exec("UPDATE meta SET generation=?", secret()); e != nil {
 		return e
@@ -205,10 +226,10 @@ func restoreTo(source, dest string) error {
 			return e
 		}
 	}
-	if e = tx.Commit(); e != nil {
+	if e = checkSchema(tx); e != nil {
 		return e
 	}
-	if e = checkSchema(db.DB); e != nil {
+	if e = tx.Commit(); e != nil {
 		return e
 	}
 	return writeKey(dest+".owner", key)

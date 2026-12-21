@@ -18,8 +18,8 @@ import (
 // A separate process: no DB access, browser, model, or authority to execute
 // instructions. A narrow keyword check makes retries cheap and reproducible.
 type adapter struct {
-	base, token string
-	http        *http.Client
+	base, token, channel string
+	http                 *http.Client
 }
 
 var errOffline = errors.New("server unavailable")
@@ -27,10 +27,16 @@ var errOffline = errors.New("server unavailable")
 type response struct {
 	NextExpiry int64 `json:"next_expiry"`
 	Threads    []struct {
-		ID            int64
-		LastReply     int64 `json:"last_reply"`
-		Name, Preview string
+		ID                     int64
+		LastReply              int64 `json:"last_reply"`
+		Name, Preview, Channel string
 	}
+	Channels []struct {
+		Name       string
+		Subscribed int
+	}
+	Events                   []chatEvent
+	Inbox                    []chatNotice
 	More                     bool
 	Error, Token, Generation string
 	Roots, Messages          []lineMessage
@@ -106,12 +112,16 @@ func localURL(s string) bool {
 	u, e := url.Parse(s)
 	return e == nil && u.Scheme == "http" && u.Port() != "" && net.ParseIP(u.Hostname()).IsLoopback() && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 }
-func runAdapter(raw, keyfile string, pause, chat bool) error {
+func runAdapter(raw, keyfile string, pause, chat bool, channel string) error {
 	base := strings.TrimSuffix(raw, "/")
 	if !localURL(base) {
 		return errors.New("agent requires http://loopback-IP:port")
 	}
-	c := adapter{base: base, http: &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	channel = strings.TrimPrefix(channel, "#")
+	if chat && !channelName.MatchString(channel) {
+		return errors.New("invalid -channel name")
+	}
+	c := adapter{base: base, channel: channel, http: &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	stdin := bufio.NewReader(os.Stdin)
 	info, e := os.Lstat(keyfile)
 	if os.IsNotExist(e) {
@@ -197,7 +207,7 @@ func runAdapter(raw, keyfile string, pause, chat bool) error {
 			now := s.Now
 			for {
 				wait := leaseWait(now, s.NextExpiry)
-				ev, e := c.call(fmt.Sprintf("events?after=%d&generation=%s&wait=%d", s.Cursor, url.QueryEscape(s.Generation), wait), nil)
+				ev, e := c.call(fmt.Sprintf("events?feed=subscribed&after=%d&generation=%s&wait=%d", s.Cursor, url.QueryEscape(s.Generation), wait), nil)
 				if e != nil {
 					return e
 				}
