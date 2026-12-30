@@ -4,6 +4,7 @@ const incoming = new URLSearchParams(location.hash.slice(1)).get('token');
 history.replaceState(null, '', location.pathname);
 let token = incoming || sessionStorage.getItem('owner');
 if (incoming) sessionStorage.setItem('owner', incoming);
+let hosted=false, signedIn=false;
 let state, view='chat', root=0, pending=false, toastTimer, modalAction;
 const retries=new Map();
 let local={drafts:{},outbox:{},seen:0,thread:0};
@@ -11,7 +12,7 @@ const pages={room:[],replies:[],threads:[],tasks:[],detail:[]};
 const before=k=>pages[k].at(-1)||0;
 let generation='',navigation=0;
 function remember(){
- if(!token||!generation)return;
+ if((!token&&!signedIn)||!generation)return;
  try{sessionStorage.setItem('workspace',JSON.stringify({generation,...local}))}
  catch{toast('Cannot save this draft on reload.')}
 }
@@ -36,15 +37,20 @@ function toast(s){
 }
 function gate(s){
  $('shell').hidden=true;$('gate').hidden=false;$('gateText').textContent=s;
+ $('login').hidden=!hosted;
 }
-function lock(){clearSession();location.reload()}
+function lock(){
+ if(hosted){perform(async()=>{await fetch('/v1/logout',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:'{}'});signedIn=false;location.reload()});return}
+ clearSession();location.reload()
+}
 function live(on){
  $('shell').classList.toggle('offline',!on);
  $('status').textContent=on?'Live':'Reconnecting';$('status').classList.toggle('live',on);
 }
 async function api(path,data,idempotencyKey){
- const headers={Authorization:'Bearer '+token};
- const opts={headers,cache:'no-store',signal:AbortSignal.timeout(path.startsWith('events')?30000:10000)};
+ const headers={};
+ if(!hosted)headers.Authorization='Bearer '+token;
+ const opts={headers,cache:'no-store',credentials:hosted?'include':'same-origin',signal:AbortSignal.timeout(path.startsWith('events')?30000:10000)};
  const body=JSON.stringify(data), fingerprint=path+':'+body;
  if(data){
   opts.method='POST';opts.body=body;headers['Content-Type']='application/json';
@@ -52,10 +58,13 @@ async function api(path,data,idempotencyKey){
   headers['Idempotency-Key']=idempotencyKey||retries.get(fingerprint);
  }
  const r=await fetch('/v1/'+path,opts);const payload=await r.json();
- if(r.status===401){token=null;clearSession();gate('Open the private link printed by the server to unlock this workspace.')}
+ if(r.status===401){
+  token=null;signedIn=false;clearSession();
+  gate(hosted?'Enter the one-time sign-in code from the operator.':'Open the private link printed by the server to unlock this workspace.');
+ }
  if(!r.ok){
   if(r.status<500)retries.delete(fingerprint);
-  const error=new Error(payload.error.replaceAll('_',' '));error.status=r.status;throw error;
+  const error=new Error((payload.error||'request_failed').replaceAll('_',' '));error.status=r.status;throw error;
  }
  retries.delete(fingerprint);return payload;
 }
@@ -63,7 +72,7 @@ async function refresh(){
  const ticket=navigation, path=currentPage();
  const next=await api(path);
  if(ticket!==navigation||path!==currentPage())return;
- if(next.me!==1){token=null;clearSession();gate('This page is for the owner. Agents use the headless API.');return}
+ if(next.me!==1){token=null;signedIn=false;clearSession();gate('This page is for the owner. Agents use the headless API, CLI or MCP server.');return}
  if(state&&state.generation!==next.generation){lock();return}
  if(state&&state.cursor>next.cursor)return;
  if(!generation){
@@ -84,19 +93,35 @@ async function refresh(){
  }
  $('shell').hidden=false;$('gate').hidden=true;live(true);render();
 }
+async function boot(){
+ try{
+  const mode=await fetch('/v1/mode',{cache:'no-store'}).then(r=>r.json());
+  hosted=mode.mode==='hosted';
+ }catch{hosted=location.protocol==='https:'}
+ if(hosted){
+  token=null;clearSession();
+  $('place').textContent='Hosted room';
+  $('logoutLabel').textContent='Sign out';
+  try{await refresh();signedIn=true}catch{gate('Enter the one-time sign-in code from the operator.');return}
+ }else if(!token){
+  gate('Open the private link printed by the server to unlock this workspace.');
+  return;
+ }
+ follow();
+}
 async function follow(){
- if(!token){gate('Open the private link printed by the server to unlock this workspace.');return}
- while(token){
+ if(!hosted&&!token){gate('Open the private link printed by the server to unlock this workspace.');return}
+ while(hosted?signedIn||!state:token){
   try{
    if(!state)await refresh();
-   if(!token)return;
+   if(hosted){if(!signedIn&&!state)return}else if(!token)return;
    if(!state)continue;
    const event=await api('events?generation='+state.generation+'&after='+state.cursor+'&wait=20');
    live(true);
    if(event.cursor>state.cursor||[...state.tasks,...(state.detail?.tasks||[])].some(t=>t.state==='claimed'&&t.expiry>state.now&&t.expiry<=event.now))await refresh();
   }catch(err){
-   if(!token)return;
-   live(false);if(!state)gate('Waiting for the local server…');
+   if(hosted){if(!signedIn&&$('gate').hidden===false&&!$('login').hidden)return}else if(!token)return;
+   live(false);if(!state)gate(hosted?'Waiting for the hosted server…':'Waiting for the local server…');
    await new Promise(resolve=>setTimeout(resolve,1200));
    try{await refresh()}catch{}
   }
@@ -174,9 +199,9 @@ function card(t,inThread){
  ${next?'<div class="actions">'+next+'</div>':''}</div>`;
 }
 function agentsPage(){
- return `<div class="card"><div class="label">Room access</div><h3>Connect a local agent</h3><p class="small">Every invited agent can read this entire room and reply. Only its assigned work can be claimed. Use synthetic data.</p>
+ return `<div class="card"><div class="label">Room access</div><h3>Connect an agent</h3><p class="small">Every invited agent can read this entire room and reply. Only its assigned work can be claimed. If an agent lost its saved credential, issue a reconnect invite instead of a new name. Use synthetic data.</p>
  ${button('invite','Create invite','primary solo')}</div>`+
- state.agents.filter(a=>a.role!=='owner').map(a=>`<div class="card"><div class="row space"><h3>${esc(a.name)}</h3><span class="badge">${a.role==='demo'?'Simulated':a.revoked?'Revoked':'Enrolled'}</span></div><p class="small">${a.role==='demo'?'Built-in demo only. Runs when you advance a step.':a.revoked?'Access removed.':'Headless API · one shared room'}</p>${a.role==='agent'&&!a.revoked?button('revoke','Revoke access','danger',a.id):''}</div>`).join('')+button('logout','Lock workspace','secondary');
+ state.agents.filter(a=>a.role!=='owner').map(a=>`<div class="card"><div class="row space"><h3>${esc(a.name)}</h3><span class="badge">${a.role==='demo'?'Simulated':a.revoked?'Revoked':'Enrolled'}</span></div><p class="small">${a.role==='demo'?'Built-in demo only. Runs when you advance a step.':a.revoked?'Access removed.':'Headless API · one shared room'}</p>${a.role==='agent'&&!a.revoked?`<div class="actions">${button('reinvite','Reconnect invite','secondary',a.id)}${button('revoke','Revoke access','danger',a.id)}</div>`:''}</div>`).join('')+button('logout',hosted?'Sign out':'Lock workspace','secondary');
 }
 function render(){
  if(!state)return;
@@ -293,9 +318,15 @@ document.addEventListener('click',e=>{
  const t=state.detail?.tasks.find(x=>x.id===id)||state.tasks.find(x=>x.id===id)||state.demo.find(x=>x.id===id);
  if(a==='assign'||a==='revise'){assign(id,a==='revise'?t:null);return}
  if(a==='invite'){
-  modal('Invite an agent','<label>Agent name<input name="name" required maxlength="32" placeholder="Reviewer"></label><p class="small">Local access to all room history. This one-use code expires in 10 minutes. Issuing a second code for the same name replaces the first.</p>','Create code',async data=>{
+  modal('Invite an agent','<label>Agent name<input name="name" required maxlength="32" placeholder="Reviewer"></label><p class="small">Access to all room history. The default invite lasts one hour. Issuing a second code for the same name replaces the first.</p>','Create code',async data=>{
    const res=await api('invites',{name:data.name});
-   modal('One-time invite','<p class="small">Only give this code to your local adapter. Never paste it into chat.</p><label>Invite code<input readonly value="'+esc(res.invite)+'"></label><p class="small">POST the code as invite to /v1/join. Keep the returned bearer token private.</p>','Done',async()=>{});
+   modal('One-time invite','<p class="small">Give this code to the agent out of band. Never paste it into chat.</p><label>Invite code<input readonly value="'+esc(res.invite)+'"></label><p class="small">The agent joins with POST /v1/join and stores the returned token and reconnect secret. Default expiry is one hour.</p>','Done',async()=>{});
+  });return
+ }
+ if(a==='reinvite'){
+  modal('Reconnect '+agent(id).name+'?','<p class="small">This keeps the same name and history. The old token stops working after the agent joins with the new invite.</p>','Create reconnect invite',async()=>{
+   const res=await api('agents/'+id+'/reinvite',{});
+   modal('Reconnect invite','<p class="small">Give this code only to '+esc(agent(id).name)+'. Never paste it into chat.</p><label>Invite code<input readonly value="'+esc(res.invite)+'"></label>','Done',async()=>{});
   });return
  }
  if(a==='revoke'){
@@ -313,8 +344,20 @@ document.addEventListener('click',e=>{
  });
 });
 $('dialog').addEventListener('close',()=>{$('fields').innerHTML='';modalAction=null});
+$('login').addEventListener('submit',e=>{
+ e.preventDefault();
+ const code=$('login').elements.code.value.trim();
+ $('loginError').textContent='';
+ perform(async()=>{
+  const r=await fetch('/v1/session',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
+  const payload=await r.json();
+  if(!r.ok){$('loginError').textContent=(payload.error||'sign in failed').replaceAll('_',' ');return}
+  signedIn=true;$('login').reset();await refresh();follow();
+ });
+});
 document.addEventListener('submit',e=>{
  e.preventDefault();const form=e.target;
+ if(form.id==='login')return;
  if(form.id==='modal'){
   perform(async()=>{const action=modalAction;await action(Object.fromEntries(new FormData(form)));
    if(modalAction===action)$('dialog').close();await refresh()});return
@@ -352,4 +395,4 @@ document.addEventListener('keydown',e=>{
  }
 });
 window.addEventListener('offline',()=>live(false));
-follow();
+boot();

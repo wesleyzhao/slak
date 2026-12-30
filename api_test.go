@@ -35,11 +35,19 @@ func (h *harness) request(token, path, body, key string) (object, int) {
 	if body != "" {
 		method = "POST"
 	}
-	req := httptest.NewRequest(method, "http://"+h.app.host+"/v1/"+path, strings.NewReader(body))
+	scheme := "http"
+	if h.app.hosted() {
+		scheme = "https"
+	}
+	req := httptest.NewRequest(method, scheme+"://"+h.app.host+"/v1/"+path, strings.NewReader(body))
+	req.Host = h.app.host
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", key)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if h.app.hosted() && body != "" {
+		req.Header.Set("Origin", h.app.origin)
 	}
 	rec := httptest.NewRecorder()
 	h.app.ServeHTTP(rec, req)
@@ -235,10 +243,13 @@ func TestOriginAndInput(t *testing.T) {
 	if rec.Code != 403 {
 		t.Fatal("accepted different origin")
 	}
-	for _, s := range []string{"https://example.org", "http://192.0.2.1:8000", "http://localhost:8000", "http://user@127.0.0.1:8888"} {
-		if localURL(s) {
-			t.Fatal("nonlocal adapter address accepted")
+	for _, s := range []string{"http://192.0.2.1:8000", "http://localhost:8000", "http://user@127.0.0.1:8888", "https://example.org/path"} {
+		if agentURL(s) {
+			t.Fatal("invalid adapter address accepted")
 		}
+	}
+	if !agentURL("https://inbox.example.com") || !agentURL("http://127.0.0.1:8787") {
+		t.Fatal("valid adapter address rejected")
 	}
 }
 func TestGuidedStory(t *testing.T) {

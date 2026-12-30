@@ -12,6 +12,6 @@ fi
 if command -v node >/dev/null 2>&1; then node --check web/app.js; fi
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT INT TERM HUP
-CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$d/inbox" .
-"$d/inbox" -h
-echo "Local source checks passed. Verify browser and client separately; see DECISIONS.md."
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$d/slak" .
+"$d/slak" -h >/dev/null
+echo "Source checks passed. Verify browser and client separately; see DECISIONS.md."

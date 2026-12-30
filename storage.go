@@ -35,7 +35,7 @@ func acquire(path string) (*os.File, error) {
 	return f, nil
 }
 func reserve(path string) error {
-	for _, suffix := range []string{"-wal", "-shm", "-journal", ".owner"} {
+	for _, suffix := range []string{"-wal", "-shm", "-journal", ".owner", ".login", ".session"} {
 		if _, e := os.Lstat(path + suffix); !os.IsNotExist(e) {
 			return errors.New("choose a fresh path without existing sidecars or owner key")
 		}
@@ -81,13 +81,13 @@ func checkSchema(db *sql.DB) error {
 		return errors.New("SQLite integrity check failed")
 	}
 	var version int
-	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil || version != 1 {
+	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil || version != schemaVersion {
 		return errors.New("unknown schema version")
 	}
 	for _, query := range []string{
-		"SELECT generation FROM meta",
-		"SELECT id,name,role,revoked,digest FROM actors",
-		"SELECT digest,name,expiry FROM invites",
+		"SELECT generation,origin FROM meta",
+		"SELECT id,name,role,revoked,digest,reconnect_digest FROM actors",
+		"SELECT digest,name,expiry,actor FROM invites",
 		"SELECT id,author,parent,body,at,kind,task FROM messages",
 		"SELECT id,message,agent,brief,evidence,state,revision,lease,expiry,result,demo FROM tasks",
 		"SELECT task,revision,result,reviewer,at FROM decisions",
@@ -124,7 +124,7 @@ func ready(db *sql.DB) bool {
 	return true
 }
 func backupTo(source, dest string) error {
-	a, _, e := openDB(source, false)
+	a, _, e := openRoom(source, roomOpts{anyMode: true, inviteTTL: defaultInvite})
 	if e != nil {
 		return e
 	}
@@ -157,7 +157,7 @@ func restoreTo(source, dest string) error {
 	if !privateFile(src) {
 		return errors.New("expected a private SQLite backup (0600)")
 	}
-	for _, suffix := range []string{".owner", "-wal", "-journal", "-shm"} {
+	for _, suffix := range []string{".owner", ".login", ".session", "-wal", "-journal", "-shm"} {
 		if _, e := os.Lstat(src + suffix); !os.IsNotExist(e) {
 			return errors.New("use an offline snapshot produced by -backup, not a live database")
 		}
@@ -168,8 +168,9 @@ func restoreTo(source, dest string) error {
 		return e
 	}
 	defer input.Close()
-	if e = checkSchema(input); e != nil {
-		return e
+	var version int
+	if e = input.QueryRow("PRAGMA user_version").Scan(&version); e != nil || (version != 1 && version != 2 && version != schemaVersion) {
+		return errors.New("unsupported snapshot schema")
 	}
 	if e = reserve(dest); e != nil {
 		return e
@@ -183,6 +184,9 @@ func restoreTo(source, dest string) error {
 		return e
 	}
 	defer db.Close()
+	if e = migrate(db.DB); e != nil {
+		return e
+	}
 	tx, e := db.Begin()
 	if e != nil {
 		return e
@@ -197,7 +201,7 @@ func restoreTo(source, dest string) error {
 	}
 	for _, q := range []string{
 		"DELETE FROM invites", "DELETE FROM receipts",
-		"UPDATE actors SET revoked=1,digest=NULL WHERE role='agent'",
+		"UPDATE actors SET revoked=1,digest=NULL,reconnect_digest=NULL WHERE role='agent'",
 		"UPDATE tasks SET demo=0,state='blocked',lease=lease+1,expiry=0,result=NULL WHERE state!='accepted'",
 		"INSERT INTO events(at,actor,kind,task,message,revision) VALUES(unixepoch(),1,'restored',0,0,0)",
 	} {
@@ -211,5 +215,31 @@ func restoreTo(source, dest string) error {
 	if e = checkSchema(db.DB); e != nil {
 		return e
 	}
+	_ = os.Remove(dest + ".login")
+	_ = os.Remove(dest + ".session")
 	return writeKey(dest+".owner", key)
+}
+
+func rebindOrigin(path, origin string) error {
+	canonical, err := parseOrigin(origin)
+	if err != nil {
+		return err
+	}
+	a, _, err := openRoom(path, roomOpts{anyMode: true, inviteTTL: defaultInvite})
+	if err != nil {
+		return err
+	}
+	defer a.db.Close()
+	if a.origin == "" {
+		return errors.New("local databases have no hosted origin to rebind")
+	}
+	if a.origin == canonical {
+		return errors.New("database is already bound to that origin")
+	}
+	if _, err = a.db.Exec("UPDATE meta SET origin=?", canonical); err != nil {
+		return err
+	}
+	_ = os.Remove(a.path + ".session")
+	_ = os.Remove(a.path + ".login")
+	return nil
 }

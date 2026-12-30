@@ -1,0 +1,34 @@
+[Unit]
+Description=Slak hosted room
+After=network.target
+
+[Service]
+Type=simple
+User=slak
+Group=slak
+UMask=0077
+WorkingDirectory=/var/lib/slak
+StateDirectory=slak
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/slak -db /var/lib/slak/inbox.db -origin https://inbox.example.com -listen 127.0.0.1:8787
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/slak
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
