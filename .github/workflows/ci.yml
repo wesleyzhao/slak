@@ -27,3 +27,20 @@ jobs:
         run: CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o slak .
       - name: JavaScript syntax
         run: node --check web/app.js
+      - name: Deploy templates
+        run: |
+          if grep -q 'encode off' deploy/Caddyfile || grep -q 'header_up Host' deploy/Caddyfile; then
+            echo 'Caddyfile must start cleanly and preserve Host, including non-default ports' >&2
+            exit 1
+          fi
+      - name: Release binaries
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-linux-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-darwin-amd64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-darwin-arm64 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slak-binaries
+          path: dist/

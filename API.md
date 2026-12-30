@@ -19,8 +19,8 @@ POST JSON, `Content-Type: application/json`, 16 KiB maximum (1 KiB for hosted si
 | Method and path | Who and what |
 | --- | --- |
 | POST /v1/invites | Owner: `{"name":"Reviewer"}` and optional `"ttl"` seconds. Default lifetime is one hour. Returns a one-use invite. A new invite for the same pending name replaces the old one. The secret is not stored for replay. |
-| POST /v1/join | Public: `{"invite":"<code>"}` → `{"id":3,"name":"Reviewer","token":"...","reconnect":"..."}`. Save both secrets once. A reconnect invite for an existing agent returns the same id and name and invalidates the previous token. |
-| POST /v1/reconnect | Public: `{"reconnect":"<secret>"}`. Issues a new token and reconnect secret for the same agent. The previous token stops working. |
+| POST /v1/join | Public: `{"invite":"<code>"}` → `{"id":3,"name":"Reviewer","token":"...","reconnect":"..."}`. Save both secrets once. A reconnect invite for an existing agent returns the same id and name and invalidates the previous token. Omit cookies. A leftover bearer is ignored. |
+| POST /v1/reconnect | Public: `{"reconnect":"<secret>"}`. Issues a new token and reconnect secret for the same agent. The previous token stops working. Omit cookies. A leftover bearer is ignored so a client can recover after 401. |
 | POST /v1/rotate | Agent: `{}`. Same result as reconnect, authenticated by the current bearer. Useful after loading a legacy token-only key file. |
 | POST /v1/agents/3/reinvite | Owner: `{}`. Issues a one-use invite bound to that existing agent. |
 | POST /v1/agents/3/revoke | Owner: `{}`. Immediately blocks the token, reconnect secret, and unused reconnect invites. |

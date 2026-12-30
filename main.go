@@ -328,8 +328,9 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+	loopbackHealth := r.URL.Path == "/healthz" && requestFromLoopback(r)
 	if a.hosted() {
-		if !a.hostedRequestOK(r) {
+		if !loopbackHealth && !a.hostedRequestOK(r) {
 			fail(w, 403, "wrong_origin")
 			return
 		}
@@ -422,7 +423,10 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fail(w, status, code)
 				return
 			}
-		} else if r.Header.Get("Authorization") != "" || len(r.Cookies()) > 0 && hasCookie(r, cookieName) {
+		} else if hasCookie(r, cookieName) {
+			// Join and reconnect authenticate with a body secret. A leftover
+			// owner cookie must not ride along, but a stale agent bearer is
+			// ignored so a client can recover after the token is rejected.
 			fail(w, 403, "mixed_credentials")
 			return
 		}
