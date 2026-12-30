@@ -128,9 +128,9 @@ func TestHostedAgentJoinReconnectAndRevoke(t *testing.T) {
 	if err = json.Unmarshal(rec.Body.Bytes(), &invite); err != nil {
 		t.Fatal(err)
 	}
-	rec = h.hostedRequest("POST", "/v1/join", fmt.Sprintf(`{"invite":%q}`, invite["invite"]), "", "", "")
+	rec = h.hostedRequest("POST", "/v1/join", fmt.Sprintf(`{"invite":%q}`, invite["invite"]), "", "", "stale-bearer")
 	if rec.Code != 200 {
-		t.Fatal(rec.Code, rec.Body.String())
+		t.Fatal("join with a leftover bearer", rec.Code, rec.Body.String())
 	}
 	var joined object
 	if err := json.Unmarshal(rec.Body.Bytes(), &joined); err != nil {
@@ -141,9 +141,9 @@ func TestHostedAgentJoinReconnectAndRevoke(t *testing.T) {
 	if rec = h.hostedRequest("GET", "/v1/me", "", "", "", token); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
-	rec = h.hostedRequest("POST", "/v1/reconnect", fmt.Sprintf(`{"reconnect":%q}`, reconnect), "", "", "")
+	rec = h.hostedRequest("POST", "/v1/reconnect", fmt.Sprintf(`{"reconnect":%q}`, reconnect), "", "", token)
 	if rec.Code != 200 {
-		t.Fatal(rec.Code, rec.Body.String())
+		t.Fatal("reconnect with a stale bearer", rec.Code, rec.Body.String())
 	}
 	var again object
 	_ = json.Unmarshal(rec.Body.Bytes(), &again)

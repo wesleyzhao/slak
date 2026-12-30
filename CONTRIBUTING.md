@@ -11,7 +11,7 @@ sh verify.sh
 RACE=1 sh verify.sh
 ```
 
-The script checks formatting, modules, vet, tests, an optional race build, JavaScript syntax, and a static binary. Run `gofmt` on changed Go files.
+The script checks formatting, modules, vet, tests, an optional race build, JavaScript syntax, and a static binary. Run `gofmt` on changed Go files. CI also builds release binaries. Browser, CLI, MCP, and hosted-proxy checks are described in the README; add a regression test when you change those flows.
 
 ## Send a focused change
 

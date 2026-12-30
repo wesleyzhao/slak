@@ -53,8 +53,15 @@ func (c *adapter) serveMCP() error {
 func (c *adapter) mcpHandle(req rpcReq) (any, error) {
 	switch req.Method {
 	case "initialize":
+		version := "2024-11-05"
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if json.Unmarshal(req.Params, &params) == nil && params.ProtocolVersion != "" {
+			version = params.ProtocolVersion
+		}
 		return map[string]any{
-			"protocolVersion": "2024-11-05",
+			"protocolVersion": version,
 			"serverInfo":      map[string]any{"name": "slak", "version": "0.3"},
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 		}, nil
@@ -112,12 +119,14 @@ func (c *adapter) raw(path string, body object) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if c.token != "" {
+	if c.token != "" && path != "join" && path != "reconnect" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", secret())
+		if path != "join" && path != "reconnect" {
+			req.Header.Set("Idempotency-Key", secret())
+		}
 	}
 	res, err := c.http.Do(req)
 	if err != nil {

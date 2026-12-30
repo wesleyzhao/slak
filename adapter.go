@@ -67,7 +67,7 @@ func (c *adapter) call(path string, body object) (response, error) {
 		if e != nil {
 			return response{}, e
 		}
-		if c.token != "" {
+		if c.token != "" && path != "join" && path != "reconnect" {
 			req.Header.Set("Authorization", "Bearer "+c.token)
 		}
 		if body != nil {
@@ -176,6 +176,9 @@ func runAdapter(raw, keyfile, home string, pause, chat, mcp bool) error {
 	if env.Token != "" {
 		c.token, c.reconnect = env.Token, env.Reconnect
 	} else if _, e := os.Lstat(path); os.IsNotExist(e) {
+		if mcp && strings.TrimSpace(os.Getenv("SLAK_INVITE")) == "" {
+			return errors.New("MCP needs a saved credential or SLAK_INVITE; stdin is reserved for the protocol")
+		}
 		invite, e := readInvite(stdin)
 		if e != nil {
 			return e

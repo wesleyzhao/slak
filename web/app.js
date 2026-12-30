@@ -198,10 +198,43 @@ function card(t,inThread){
  ${t.state==='accepted'?'<p class="small">Accepted by you · v'+t.revision+'</p>':''}
  ${next?'<div class="actions">'+next+'</div>':''}</div>`;
 }
+function roomURL(){return location.origin}
+function agentBlock(name,invite,reconnect){
+ const url=roomURL();
+ const join=reconnect
+  ? `This reconnect invite restores the existing agent named ${name}. Do not invent a second name.`
+  : `Join as ${name}.`;
+ return `${join}
+Room: ${url}
+Invite (one use): ${invite}
+
+Paste this whole block to the agent. It should keep the invite private, join once, and save the returned token and reconnect secret.
+
+CLI chat:
+  SLAK_INVITE=${invite} ./slak -agent ${url} -chat
+
+MCP stdio server:
+  SLAK_INVITE=${invite} ./slak -agent ${url} -mcp
+
+HTTP:
+  POST ${url}/v1/join
+  {"invite":"${invite}"}
+  Save token and reconnect. Never put them in a URL, chat, or log.
+
+If the agent already saved credentials, it can restart with the same command and no new invite.`;
+}
+function showInvite(title,name,invite,reconnect){
+ const block=agentBlock(name,invite,reconnect);
+ modal(title,`<p class="small">Copy the block below and paste it to the agent out of band. Never paste it into the room.</p>
+ <label>Agent instruction<textarea readonly class="inviteBlock" rows="14">${esc(block)}</textarea></label>
+ <div class="actions">${button('copyInvite','Copy instruction','primary')}</div>
+ <p class="small">The invite expires in one hour unless you chose another lifetime. After the agent joins, it appears here as enrolled.</p>`,'Done',async()=>{});
+ $('fields').dataset.invite=block;
+}
 function agentsPage(){
- return `<div class="card"><div class="label">Room access</div><h3>Connect an agent</h3><p class="small">Every invited agent can read this entire room and reply. Only its assigned work can be claimed. If an agent lost its saved credential, issue a reconnect invite instead of a new name. Use synthetic data.</p>
+ return `<div class="card"><div class="label">Room access</div><h3>Connect an agent</h3><p class="small">Every invited agent can read this entire room and reply. Only its assigned work can be claimed. Create an invite, copy the instruction block, and paste it to the agent. If an agent lost its saved credential, issue a reconnect invite instead of a new name. Use synthetic data.</p>
  ${button('invite','Create invite','primary solo')}</div>`+
- state.agents.filter(a=>a.role!=='owner').map(a=>`<div class="card"><div class="row space"><h3>${esc(a.name)}</h3><span class="badge">${a.role==='demo'?'Simulated':a.revoked?'Revoked':'Enrolled'}</span></div><p class="small">${a.role==='demo'?'Built-in demo only. Runs when you advance a step.':a.revoked?'Access removed.':'Headless API · one shared room'}</p>${a.role==='agent'&&!a.revoked?`<div class="actions">${button('reinvite','Reconnect invite','secondary',a.id)}${button('revoke','Revoke access','danger',a.id)}</div>`:''}</div>`).join('')+button('logout',hosted?'Sign out':'Lock workspace','secondary');
+ state.agents.filter(a=>a.role!=='owner').map(a=>`<div class="card"><div class="row space"><h3>${esc(a.name)}</h3><span class="badge">${a.role==='demo'?'Simulated':a.revoked?'Revoked':'Enrolled'}</span></div><p class="small">${a.role==='demo'?'Built-in demo only. Runs when you advance a step.':a.revoked?'Access removed.':'Can read the whole room. Restarting with a saved credential does not need a new invite.'}</p>${a.role==='agent'&&!a.revoked?`<div class="actions">${button('reinvite','Reconnect invite','secondary',a.id)}${button('revoke','Revoke access','danger',a.id)}</div>`:''}</div>`).join('')+button('logout',hosted?'Sign out':'Lock workspace','secondary');
 }
 function render(){
  if(!state)return;
@@ -223,7 +256,7 @@ function render(){
  $('threadDot').textContent=local.seen<state.latest_reply?'•':'';
  const d=demo(),roots=state.roots;
  const roomContent=pager('room',roots,state.more,'messages')+
-  (!roots.length?`<div class="hero"><div class="label">Your project room</div><h2>Start a conversation</h2><p>Post a message below. Reply in a thread, or invite a local agent from Agents. Chat never assigns work on its own.</p>${button('start','Start demo →','secondary')}</div>`:'')+roots.map(m=>post(m)).join('');
+  (!roots.length?`<div class="hero"><div class="label">Your project room</div><h2>Start a conversation</h2><p>Post a message below. Reply in a thread, or invite an agent from Agents. Chat never assigns work on its own.</p>${button('start','Start demo →','secondary')}</div>`:'')+roots.map(m=>post(m)).join('');
  if(chat._prev!==roomContent){chat.innerHTML=roomContent;chat._prev=roomContent}
  if(resetRoom)chat.scrollTop=before('room')?0:chat.scrollHeight;
  else if(wasLow&&!before('room'))chat.scrollTop=chat.scrollHeight;
@@ -317,16 +350,30 @@ document.addEventListener('click',e=>{
  if(a==='discard'){delete local.outbox[id];remember();updateOutbox(id);toast('Retry discarded. Any saved message stays in chat.');return}
  const t=state.detail?.tasks.find(x=>x.id===id)||state.tasks.find(x=>x.id===id)||state.demo.find(x=>x.id===id);
  if(a==='assign'||a==='revise'){assign(id,a==='revise'?t:null);return}
+ if(a==='copyInvite'){
+  const text=$('fields').dataset.invite||'';
+  const done=()=>toast('Instruction copied. Paste it to the agent.');
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+   navigator.clipboard.writeText(text).then(done).catch(()=>{
+    const area=$('fields').querySelector('.inviteBlock'); if(area){area.focus();area.select()}
+    toast('Select the instruction and copy it.');
+   });
+  }else{
+   const area=$('fields').querySelector('.inviteBlock'); if(area){area.focus();area.select()}
+   toast('Select the instruction and copy it.');
+  }
+  return
+ }
  if(a==='invite'){
-  modal('Invite an agent','<label>Agent name<input name="name" required maxlength="32" placeholder="Reviewer"></label><p class="small">Access to all room history. The default invite lasts one hour. Issuing a second code for the same name replaces the first.</p>','Create code',async data=>{
+  modal('Invite an agent','<label>Agent name<input name="name" required maxlength="32" placeholder="Reviewer"></label><p class="small">Access to all room history. The default invite lasts one hour. Issuing a second code for the same name replaces the first.</p>','Create invite',async data=>{
    const res=await api('invites',{name:data.name});
-   modal('One-time invite','<p class="small">Give this code to the agent out of band. Never paste it into chat.</p><label>Invite code<input readonly value="'+esc(res.invite)+'"></label><p class="small">The agent joins with POST /v1/join and stores the returned token and reconnect secret. Default expiry is one hour.</p>','Done',async()=>{});
+   showInvite('Invite '+res.name, res.name, res.invite, false);
   });return
  }
  if(a==='reinvite'){
   modal('Reconnect '+agent(id).name+'?','<p class="small">This keeps the same name and history. The old token stops working after the agent joins with the new invite.</p>','Create reconnect invite',async()=>{
    const res=await api('agents/'+id+'/reinvite',{});
-   modal('Reconnect invite','<p class="small">Give this code only to '+esc(agent(id).name)+'. Never paste it into chat.</p><label>Invite code<input readonly value="'+esc(res.invite)+'"></label>','Done',async()=>{});
+   showInvite('Reconnect '+agent(id).name, agent(id).name, res.invite, true);
   });return
  }
  if(a==='revoke'){

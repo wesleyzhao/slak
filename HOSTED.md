@@ -13,7 +13,7 @@ This document replaces the unpublished pilot notes. Placeholders only: `inbox.ex
 - Local owner bearer tokens are rejected in hosted mode. Cookie and Authorization may not be combined.
 - Shared fixed windows: 80 requests/second, 10 login and 10 join-or-reconnect attempts per minute, 64 handlers including 32 event reads. Limits reset on restart.
 - Backup and restore omit `-origin`. Restore retains the origin binding and invalidates old credentials.
-- `/healthz` is for the operator on loopback. Deny it at the public edge.
+- `/healthz` is for the operator on loopback. A loopback request is accepted even when Host is the listen address. Deny `/healthz` at the public edge.
 
 ## What changed from the pilot notes
 
@@ -28,17 +28,20 @@ This document replaces the unpublished pilot notes. Placeholders only: `inbox.ex
 ```sh
 umask 077
 ORIGIN=https://inbox.example.com
+# Create the directory first. /var/lib/slak is for a dedicated service user.
 DB=/var/lib/slak/inbox.db
 
-# First launch only:
+# First launch only. -init creates the database and starts serving:
 ./slak -db "$DB" -origin "$ORIGIN" -listen 127.0.0.1:8787 -init
 
-# Supervised service:
+# Later supervised starts omit -init:
 ./slak -db "$DB" -origin "$ORIGIN" -listen 127.0.0.1:8787
 
 # Private shell, never a unit file:
 ./slak -db "$DB" -origin "$ORIGIN" -owner-code
 ```
+
+Build `./slak` first (`go build -trimpath -buildvcs=false -o slak .`) or use a release binary.
 
 The origin must be lowercase ASCII DNS or IPv4, `https`, no path, trailing slash, credentials, query, fragment, or default port.
 
@@ -46,7 +49,7 @@ Use [deploy/slak.service](deploy/slak.service) and [deploy/Caddyfile](deploy/Cad
 
 ## Proxy rules
 
-Forward the original Host and Origin. Preserve Authorization, Cookie, Set-Cookie, Content-Type, and Idempotency-Key. No URL prefix, credential in a URL, or injected bearer. Reject plaintext at the edge. Disable access logs that capture cookies, tokens, bodies, or raw URIs. Upstream timeout should exceed 25 seconds.
+Forward the original Host, including a non-default port, and the original Origin. Do not rewrite Host to a name without the port. Preserve Authorization, Cookie, Set-Cookie, Content-Type, and Idempotency-Key. No URL prefix, credential in a URL, or injected bearer. Reject plaintext at the edge. Disable access logs that capture cookies, tokens, bodies, or raw URIs. Upstream timeout should exceed 25 seconds. The sample Caddyfile leaves Host unchanged.
 
 ## Recovery
 
