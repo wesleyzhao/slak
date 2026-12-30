@@ -17,6 +17,9 @@
 *.cursor
 *.cookie
 *.cookies
+*.login
+*.session
+agent.json
 .env
 .env.*
 /state/

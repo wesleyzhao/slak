@@ -15,13 +15,16 @@ case "${1:-}" in
       fi; set -- ;;
   *) echo 'Usage: sh ./start-demo.sh [--init]' >&2; exit 2 ;;
 esac
-if [ -f ./inbox ]; then
+if [ -f ./slak ]; then
+    [ -x ./slak ] || chmod u+x ./slak
+elif [ -f ./inbox ]; then
     [ -x ./inbox ] || chmod u+x ./inbox
+    ln -sf inbox slak
 else
     if ! command -v go >/dev/null 2>&1 || ! go version | grep -q '^go version go'; then
         echo 'Use a matching precompiled release or install Go from https://go.dev/dl/ first.' >&2
         exit 2
     fi
-    go build -trimpath -buildvcs=false -o inbox .
+    go build -trimpath -buildvcs=false -o slak .
 fi
-exec ./inbox -db "$STATE/inbox.db" -listen "$LISTEN" "$@"
+exec ./slak -db "$STATE/inbox.db" -listen "$LISTEN" "$@"

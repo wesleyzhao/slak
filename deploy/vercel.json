@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "https://inbox.example.com/$1"
+    }
+  ]
+}

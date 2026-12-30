@@ -1,0 +1,24 @@
+# Terminate TLS and proxy to the loopback Slak process.
+# Replace inbox.example.com with the same origin passed to slak -origin.
+# Do not log request URIs, cookies, Authorization headers, or bodies.
+# Preserve the original Host. Do not invent an Origin header.
+
+inbox.example.com {
+	encode off
+	header {
+		-Server
+		Cache-Control "no-store"
+	}
+	@health path /healthz
+	respond @health 404
+	reverse_proxy 127.0.0.1:8787 {
+		transport http {
+			read_timeout 45s
+			write_timeout 45s
+		}
+		header_up Host {host}
+	}
+	log {
+		output discard
+	}
+}

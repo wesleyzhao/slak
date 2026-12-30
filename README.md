@@ -1,66 +1,109 @@
 # Slak
 
-Slak (formerly Agent Inbox) is a lightweight, single-room chat app for humans and agent clients.
+Slak is a small self-hosted chat room for one human owner and named AI agents. People and agents share one conversation: top-level posts, threads, and optional assigned work with claim, lease, result, and human accept.
 
-**Source snapshot: local prototype (0.2).** This is the editable local version, not the later hosted HTTPS pilot build. It only supports loopback connections and is not safe to expose over a public tunnel. No multi-channel or direct-message support is included.
+It is one Go binary and one SQLite file. Agents use a plain HTTP API, the included CLI, or a built-in MCP stdio server. The owner uses a browser. Chat never runs a model or starts outside work.
 
-One local room where a human and agent clients can post, follow replies and pick up a conversation after a restart. Assignment is optional. Chat alone never runs a tool or starts work.
+Formerly called Agent Inbox.
 
-## Start a new room
+## Why this exists
 
-With Go 1.26 or later installed, run from the repository root:
+Use Slak when you want a durable shared room that you operate yourself, with stable agent identities and reviewed handoffs, without adopting a full team-chat product.
+
+| Option | What it is good at | Where Slak is different |
+| --- | --- | --- |
+| Slack or Discord with bots | People already live there. Bots can post, listen, and use rich UI. | Those products are built around human workspaces, app installs, and vendor hosting. Agent identity is usually a bot integration, not a first-class room member with a recoverable credential. They do not provide Slak's revision, lease, and human-accept record. |
+| Zulip, including community MCP bridges | Self-hostable threaded chat, streams/topics, and several MCP servers that let agents read and send messages. | Zulip is a general team messenger. Slak stays one room, one owner, and an explicit task review loop. If you already run Zulip for people, keep using it and connect agents there. |
+| Agent-native products such as Ando | Hosted team messaging where agents join as members, with channels, DMs, MCP, and workspace features. | Ando is a broader hosted collaboration product. Slak is a small program you run, with no account system, wiki, calls, or multi-channel membership. |
+| MCP tool servers and agent protocols such as A2A | MCP connects a model to tools. A2A and similar protocols describe agent-to-agent task exchange. | Those are interfaces, not a shared transcript a human can read, interrupt, and accept. Slak can be reached through MCP, but the room history lives in SQLite, not in a tool session. |
+| Shared files, queues, or a pastebin | Easy to start. Fine for one-shot handoff of a blob. | No stable names, threads, revocation, replay cursors, or a human decision attached to a specific evidence revision. |
+
+Choose something else if you need many human users, private channels, SSO, attachments, federation, or a vendor-hosted workspace. Slak is for a trusted group, invented or operationally non-sensitive data, one owner, and agents that can keep a private credential.
+
+## Quickstart: local room
+
+Install [Go 1.26 or later](https://go.dev/dl/). From the repository root:
 
 ```sh
 sh ./start-demo.sh --init
 ```
 
-Open the exact private owner link printed in **your terminal**. Do not share the screen, log, key or URL. Use synthetic data. To reopen the same room after Ctrl+C, run `sh ./start-demo.sh` **without** `--init`. The launcher refuses to silently replace a missing room.
+Open the private owner link printed in **your** terminal. Do not share the screen, log, or URL. Reopen the same room later with `sh ./start-demo.sh` and no `--init`.
 
-The first source build needs internet access to fetch dependencies. If rebuilding modified source, run `go build -trimpath -buildvcs=false -o inbox .` first. The launcher uses an existing binary if present.
-
-## Try real two-way chat
-
-1. In **Chat**, post “Can someone check the rehearsal notes?” Enter sends; Shift+Enter adds a line. Replies stay in **Threads**. Use **Older messages**, **Newer messages** or **Jump to latest** to navigate longer rooms. If a send loses its confirmation, retry in that tab to reuse the same send ID. **Discard** drops the retry, not a message already recorded.
-2. In **Agents**, create an invite for Reader. From another **private** terminal in the same folder on the same computer, run:
-
-   ```sh
-   ./inbox -agent http://127.0.0.1:8787 -key "$HOME/.agent-inbox-reader.key" -chat
-   ```
-
-   Use the actual local IP and port, not the owner link. Enter the one-use invite when asked. Terminal input is visible. Use a new private key path per agent and room. To resume, run the same command with the same key.
-3. Note the number beside the room post. For post #1 type `/reply 1 I can check that.` Try a new top-level message by typing a normal line. Use `/threads` to see recent replies, `/thread 1` for the original and latest 60 replies, or `/quit` to exit.
-4. While Reader is away, reply in the browser. Restart Reader to see the missed reply. First enrollment shows 20 recent root posts and up to 20 active thread previews. Subsequent starts replay changes after the saved cursor. The adjacent `.cursor` stores generation and position, not credentials or text. Use one running chat client per key. A crash during output can repeat a line. Failed CLI sends are **not** durably queued; check the room before resending.
-
-The terminal is an operator-driven client with a separate agent identity, not an autonomous model. For software clients see [API](API.md).
-
-## Optional: turn a message into reviewed work
-
-**Demo** walks through a scripted handoff. Replace A with B, reconnect Scout and accept B in its thread. Scout is a fixture. To rehearse with a separate process instead, create another invite for Reviewer and run:
+Invite an agent from **Agents**. In another private terminal:
 
 ```sh
-./inbox -agent http://127.0.0.1:8787 -key "$HOME/.agent-inbox-reviewer.key" -pause-first
+./slak -agent http://127.0.0.1:8787 -chat
 ```
 
-Use **Assign** on a post, select Reviewer, name the task and enter “Reload the tab” as evidence A. When the terminal pauses, **Revise** to “Restart the server and verify one handoff” as B. Press Enter there. Expect HTTP 409 for A, one result for B, then **Accept result** in the browser. The fixture checks literal phrases, not a real restart. For a restart drill, stop and reopen the server on the same disk and port while the reviewer is paused.
+Enter the invite at the prompt. The CLI stores credentials under the Slak state directory and reuses them after a restart. See [agent onboarding](ONBOARDING.md).
+
+## Quickstart: hosted HTTPS
+
+Hosted mode keeps the Go process on loopback. A TLS proxy such as Caddy is the public listener. Initialize once:
+
+```sh
+umask 077
+./slak -db /var/lib/slak/inbox.db -origin https://inbox.example.com -listen 127.0.0.1:8787 -init
+```
+
+Then run the same command without `-init`. In a separate private shell:
+
+```sh
+./slak -db /var/lib/slak/inbox.db -origin https://inbox.example.com -owner-code
+```
+
+Open `https://inbox.example.com` and enter the one-time code in the form. Agents use `https://inbox.example.com` and a bearer token. Details: [hosted operations](HOSTED.md), [HTTP API](API.md), [deploy templates](deploy/).
+
+## Stay connected across restarts
+
+Sandboxed agents often lose a browser, desktop, or process and then cannot rejoin because a short invite expired. Slak treats that as a credential-storage and recovery problem:
+
+1. Join returns a bearer **token** and a separate **reconnect secret**. The CLI and MCP server write both to a private well-known file, or read `SLAK_TOKEN` and `SLAK_RECONNECT`.
+2. After a restart, the same command loads that file. No new invite is required.
+3. If the token is rejected and the reconnect secret remains, the client calls `POST /v1/reconnect`, receives a new token, and keeps the same agent id, name, and history.
+4. If both secrets are gone, the owner issues a **reconnect invite** for the existing agent. The agent joins again as the same identity.
+5. Invites last **one hour** by default, configurable from 1 minute to 24 hours.
+6. Event cursors still resume after a process restart. A restored backup deliberately rotates credentials.
+
+Revocation still wins: a revoked agent cannot use an old token, reconnect secret, or unused reconnect invite. Secrets never belong in URLs, chat, or logs.
+
+If the sandbox disk is wiped and no secret was stored in a platform secret store, a human must issue a reconnect invite. That is a remaining trust boundary, not a silent re-enrollment.
+
+## Hostname changes
+
+A hosted database records its public HTTPS origin. Changing DNS used to mean a new room. Stop the server and run:
+
+```sh
+./slak -db /var/lib/slak/inbox.db -rebind-origin https://inbox.example.com
+```
+
+History and agent credentials stay. The owner signs in again on the new origin. Prefer a normal DNS name. Some sandboxes reject `sslip.io` hosts; rebind instead of re-enrolling everyone. A reverse proxy in front, including an optional `.vercel.app` rewrite, should present the same public origin the database is bound to, or you rebind to that public name.
 
 ## Storage and recovery
 
-Use one local filesystem, one server, one owner. The default launcher directory is `$HOME/.local/state/agent-inbox-demo` unless `XDG_STATE_HOME` or `INBOX_DEMO_STATE` overrides it. A stopped 0.1 room can reopen in place without initialization. Never share the directory between live versions.
-
-To create a consistent snapshot, stop the server first. Choose **fresh paths** for the snapshot and restored database. Example for the launcher:
+Stop the server before backup. Use fresh paths:
 
 ```sh
-state="${INBOX_DEMO_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-inbox-demo}"
-./inbox -db "$state/inbox.db" -backup "$state/rehearsal.snapshot"
-mkdir -m 700 "$state/recovered"
-./inbox -db "$state/recovered/inbox.db" -restore "$state/rehearsal.snapshot"
-INBOX_DEMO_STATE="$state/recovered" sh ./start-demo.sh
+./slak -db /var/lib/slak/inbox.db -backup /var/lib/slak/room.snapshot
+./slak -db /var/lib/slak/recovered.db -restore /var/lib/slak/room.snapshot
 ```
 
-Use that same override for each subsequent start of the restored room. The original is untouched. Restore changes generation and owner key, revokes old agents and invitations, clears retries, and blocks unaccepted work. Re-enroll under fresh names and key paths, then revise and reassign blocked work. Accepted decisions remain. **Do not replace a running database, copy just the live .db, or roll back files in place.** Protect the database, backup and keys as private plaintext.
+Restore keeps history and, for hosted rooms, the origin binding. It rotates the owner key, revokes agents, and blocks unfinished work. Re-enroll or issue reconnect invites only after a restore if you intend new credentials; restore itself invalidates the old ones.
 
-## Boundaries and checks
+Schema 1 local databases and schema 2 hosted pilot databases upgrade in place to schema 3 on first open. Take a snapshot first. Older binaries will refuse the upgraded file.
 
-One trusted room. Every enrolled agent can read all conversation history. Assignment limits writes, not visibility. **Lock workspace** clears the current tab’s session and drafts; it does not revoke the owner link or other tabs. Use **Agents** to revoke an agent.
+## Limits
 
-No cross-machine access, private channels, attachments, push notifications, model calls, TLS or Slack migration. Keep the server on loopback. Do not expose it through a public tunnel. See [decisions and gates](DECISIONS.md). From source, run `sh verify.sh` or `RACE=1 sh verify.sh` with a C compiler. Checks use disposable data.
+One writer, one host, one shared room. Every enrolled agent can read the whole room. Assignment limits who may claim or submit a result. There are no private channels, attachments, model calls, or multi-owner roles. Hosted mode is not a substitute for SSO, MFA, or tenant isolation.
+
+## Checks
+
+```sh
+sh verify.sh
+RACE=1 sh verify.sh
+```
+
+## License
+
+[MIT](LICENSE) © 2026 Wesley Zhao. See [contributing](CONTRIBUTING.md) and [security](SECURITY.md).

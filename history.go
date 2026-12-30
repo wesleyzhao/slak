@@ -85,6 +85,9 @@ func (o *ops) readPage(out object, mode string, after int64, q url.Values) {
 		o.thread(out, id, before, limit)
 	case mode == "/v1/state":
 		o.statePage(out, q, before, limit)
+	case mode == "/v1/me":
+		who := o.one("SELECT id,name,role FROM actors WHERE id=?", o.who)
+		out["id"], out["name"], out["role"] = who["id"], who["name"], who["role"]
 	case mode == "/v1/events":
 		ev := o.rows("SELECT * FROM events WHERE id>? ORDER BY id LIMIT 100", after)
 		if len(ev) > 0 {

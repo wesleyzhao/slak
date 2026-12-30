@@ -1,11 +1,11 @@
-// Agent Inbox: a private, single-process loopback workspace.
+// Slak: a private single-room workspace for one owner and named agents.
 package main
 
 import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-
+	"database/sql"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -14,28 +14,45 @@ import (
 	"fmt"
 	"io"
 	"log"
-	_ "modernc.org/sqlite"
 	"net"
 	"net/http"
-
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 //go:embed schema.sql web/*
 var files embed.FS
 
 type object = map[string]any
+
 type app struct {
-	db   *heldDB
-	gen  string
-	mu   sync.Mutex
-	wake chan struct{}
-	host string
+	db         *heldDB
+	gen        string
+	origin     string
+	host       string
+	upstream   string
+	path       string
+	inviteTTL  time.Duration
+	mu         sync.Mutex
+	wake       chan struct{}
+	limits     *limiter
+	handlers   chan struct{}
+	eventSlots chan struct{}
+}
+
+type roomOpts struct {
+	init      bool
+	origin    string
+	inspect   bool
+	anyMode   bool
+	inviteTTL time.Duration
 }
 
 func secret() string {
@@ -46,19 +63,31 @@ func secret() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
 func main() {
 	dbpath := flag.String("db", "inbox.db", "path to local database")
 	initDB := flag.Bool("init", false, "create a new workspace; refuses an existing database")
 	listen := flag.String("listen", "127.0.0.1:8787", "loopback IP:port only")
-	agentURL := flag.String("agent", "", "run local chat (-chat) or fixture reviewer against http://127.0.0.1:port instead of starting a server")
-	keyPath := flag.String("key", "reviewer.key", "private file for the adapter's token")
+	origin := flag.String("origin", "", "canonical hosted HTTPS origin, e.g. https://inbox.example.com")
+	upstream := flag.String("upstream-host", "", "optional extra Host accepted from a reverse proxy that cannot preserve the public Host")
+	inviteTTL := flag.Duration("invite-ttl", defaultInvite, "default invite lifetime (1m-24h)")
+	ownerCode := flag.Bool("owner-code", false, "issue a one-time hosted owner sign-in code")
+	rebind := flag.String("rebind-origin", "", "rebind a stopped hosted database to a new HTTPS origin")
+	agentURL := flag.String("agent", "", "run chat, fixture reviewer, or MCP against a local or hosted room instead of starting a server")
+	keyPath := flag.String("key", "", "private credential file; default is the well-known Slak state path")
+	home := flag.String("home", "", "directory for durable agent credentials and cursor")
 	pause := flag.Bool("pause-first", false, "pause the first adapter claim until Enter")
 	backup := flag.String("backup", "", "write a new private snapshot from a stopped workspace")
 	restore := flag.String("restore", "", "restore a private snapshot into a fresh -db path")
-	chat := flag.Bool("chat", false, "headless room chat instead of fixture reviewer (requires -agent)")
+	chat := flag.Bool("chat", false, "headless room chat (requires -agent)")
+	mcp := flag.Bool("mcp", false, "MCP stdio server for agents (requires -agent)")
 	flag.Parse()
+
+	if *inviteTTL < minInviteTTL || *inviteTTL > maxInviteTTL {
+		log.Fatal("invite-ttl must be between 1m and 24h")
+	}
 	if *backup != "" || *restore != "" {
-		if *initDB || *agentURL != "" || *chat || *pause || (*backup != "" && *restore != "") {
+		if *initDB || *agentURL != "" || *chat || *mcp || *pause || *ownerCode || *rebind != "" || (*backup != "" && *restore != "") {
 			log.Fatal("use only -db plus -backup or -restore")
 		}
 		if *backup != "" {
@@ -71,36 +100,76 @@ func main() {
 		if e := restoreTo(*restore, *dbpath); e != nil {
 			log.Fatal(e)
 		}
-		fmt.Println("Restored to a fresh workspace. Start it without -init. All former tokens and outstanding claims are invalid.")
+		fmt.Println("Restored to a fresh workspace. Start it without -init. All former tokens, reconnect secrets and outstanding claims are invalid.")
 		return
 	}
-	if *chat && (*agentURL == "" || *pause) {
-		log.Fatal("-chat requires -agent and cannot use -pause-first")
+	if *rebind != "" {
+		if *initDB || *agentURL != "" || *ownerCode || *origin != "" {
+			log.Fatal("use only -db plus -rebind-origin")
+		}
+		if e := rebindOrigin(*dbpath, *rebind); e != nil {
+			log.Fatal(e)
+		}
+		fmt.Println("Origin rebound. Restart with the new -origin. Owner must sign in again. Agent credentials stay valid.")
+		return
+	}
+	if *ownerCode {
+		if *origin == "" || *initDB || *agentURL != "" {
+			log.Fatal("-owner-code requires -db and -origin")
+		}
+		code, e := issueOwnerCode(*dbpath, *origin)
+		if e != nil {
+			log.Fatal(e)
+		}
+		printOwnerCode(code)
+		return
+	}
+	if *chat && *mcp {
+		log.Fatal("use either -chat or -mcp")
+	}
+	if (*chat || *mcp) && (*agentURL == "" || *pause) {
+		log.Fatal("-chat and -mcp require -agent and cannot use -pause-first")
 	}
 	if *agentURL != "" {
-		if *initDB {
-			log.Fatal("-init belongs to the server, not the adapter")
+		if *initDB || *origin != "" {
+			log.Fatal("-init and -origin belong to the server, not the adapter")
 		}
-		if err := runAdapter(*agentURL, *keyPath, *pause, *chat); err != nil {
+		if err := runAdapter(*agentURL, *keyPath, *home, *pause, *chat, *mcp); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
+
 	host, _, e := net.SplitHostPort(*listen)
 	if e != nil || !net.ParseIP(host).IsLoopback() {
 		log.Fatal("only loopback IP addresses are supported")
+	}
+	opts := roomOpts{init: *initDB, inviteTTL: *inviteTTL}
+	if *origin != "" {
+		canonical, err := parseOrigin(*origin)
+		if err != nil {
+			log.Fatal(err)
+		}
+		opts.origin = canonical
 	}
 	l, e := net.Listen("tcp", *listen)
 	if e != nil {
 		log.Fatal(e)
 	}
-	a, owner, e := openDB(*dbpath, *initDB)
+	a, owner, e := openRoom(*dbpath, opts)
 	if e != nil {
 		log.Fatal(e)
 	}
 	defer a.db.Close()
-	a.host = l.Addr().String()
-	fmt.Printf("Private owner link (do not share): http://%s/#token=%s\n", a.host, owner)
+	if a.origin != "" {
+		a.host = originHost(a.origin)
+		a.upstream = strings.TrimSpace(*upstream)
+		fmt.Printf("Hosted room ready at %s\n", a.origin)
+		fmt.Println("Issue a sign-in code in a private shell with -owner-code. Do not put that command in a unit file.")
+	} else {
+		a.host = l.Addr().String()
+		fmt.Printf("Private owner link (do not share): http://%s/#token=%s\n", a.host, owner)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	srv := http.Server{Handler: a, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 40 * time.Second, MaxHeaderBytes: 16 << 10}
@@ -109,14 +178,47 @@ func main() {
 		log.Fatal(err)
 	}
 }
+
 func openDB(path string, initDB bool) (*app, string, error) {
+	return openRoom(path, roomOpts{init: initDB, inviteTTL: defaultInvite})
+}
+
+func inspectDB(path string) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro&_pragma=trusted_schema(0)&_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)"}
+	return sql.Open("sqlite", u.String())
+}
+
+func openRoom(path string, opts roomOpts) (*app, string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, "", err
 	}
+	if opts.inspect {
+		db, e := inspectDB(abs)
+		if e != nil {
+			return nil, "", e
+		}
+		defer db.Close()
+		var version int
+		if e = db.QueryRow("PRAGMA user_version").Scan(&version); e != nil || version != schemaVersion {
+			return nil, "", errors.New("start the server once to upgrade this database before issuing a sign-in code")
+		}
+		origin, e := storedOrigin(db)
+		if e != nil {
+			return nil, "", e
+		}
+		if opts.origin != "" && origin != opts.origin {
+			return nil, "", errors.New("hosted origin does not match this database")
+		}
+		return &app{origin: origin, path: abs}, "", nil
+	}
 	keyFile := abs + ".owner"
 	key := ""
-	if initDB {
+	if opts.init {
 		if e := reserve(abs); e != nil {
 			return nil, "", e
 		}
@@ -141,8 +243,15 @@ func openDB(path string, initDB bool) (*app, string, error) {
 			db.Close()
 		}
 	}()
-	a := &app{db: db, wake: make(chan struct{})}
-	if initDB {
+	ttl := opts.inviteTTL
+	if ttl == 0 {
+		ttl = defaultInvite
+	}
+	a := &app{
+		db: db, wake: make(chan struct{}), path: abs, inviteTTL: ttl,
+		limits: &limiter{}, handlers: make(chan struct{}, maxHandlers), eventSlots: make(chan struct{}, maxEventReads),
+	}
+	if opts.init {
 		tx, e := db.Begin()
 		if e != nil {
 			return nil, "", e
@@ -152,7 +261,7 @@ func openDB(path string, initDB bool) (*app, string, error) {
 		if _, e = tx.Exec(string(schema)); e != nil {
 			return nil, "", e
 		}
-		if _, e = tx.Exec("INSERT INTO meta VALUES(?)", secret()); e != nil {
+		if _, e = tx.Exec("INSERT INTO meta(generation,origin) VALUES(?,?)", secret(), opts.origin); e != nil {
 			return nil, "", e
 		}
 		if _, e = tx.Exec("INSERT INTO actors(id,name,role,digest) VALUES(1,'You','owner',?),(2,'Scout','demo',NULL)", hash(key)); e != nil {
@@ -161,11 +270,25 @@ func openDB(path string, initDB bool) (*app, string, error) {
 		if e = tx.Commit(); e != nil {
 			return nil, "", e
 		}
+	} else if e = migrate(db.DB); e != nil {
+		return nil, "", e
 	}
 	var version, foreign, syncMode int
-	var digest, mode string
-	if db.QueryRow("PRAGMA user_version").Scan(&version) != nil || version != 1 || db.QueryRow("SELECT generation FROM meta").Scan(&a.gen) != nil || db.QueryRow("SELECT digest FROM actors WHERE id=1 AND role='owner'").Scan(&digest) != nil || digest != hash(key) {
+	var digest, mode, origin string
+	if db.QueryRow("PRAGMA user_version").Scan(&version) != nil || version != schemaVersion || db.QueryRow("SELECT generation,origin FROM meta").Scan(&a.gen, &origin) != nil || db.QueryRow("SELECT digest FROM actors WHERE id=1 AND role='owner'").Scan(&digest) != nil || digest != hash(key) {
 		return nil, "", errors.New("wrong owner key or unsupported database")
+	}
+	a.origin = origin
+	if !opts.anyMode {
+		if opts.origin == "" && origin != "" {
+			return nil, "", errors.New("hosted database requires matching -origin")
+		}
+		if opts.origin != "" && origin == "" {
+			return nil, "", errors.New("refusing to publish a local database; initialize a hosted room instead")
+		}
+		if opts.origin != "" && origin != opts.origin {
+			return nil, "", errors.New("hosted origin does not match this database; use -rebind-origin on a stopped workspace")
+		}
 	}
 	if db.QueryRow("SELECT count(*) FROM revisions").Scan(&version) != nil {
 		return nil, "", errors.New("missing revision history schema")
@@ -176,13 +299,13 @@ func openDB(path string, initDB bool) (*app, string, error) {
 	if e = checkSchema(db.DB); e != nil {
 		return nil, "", e
 	}
-	if _, e = db.Exec("CREATE INDEX IF NOT EXISTS message_parent_id ON messages(parent,id); CREATE INDEX IF NOT EXISTS message_replies ON messages(id DESC) WHERE parent IS NOT NULL; CREATE INDEX IF NOT EXISTS task_by_message ON tasks(message,id); CREATE INDEX IF NOT EXISTS result_by_message ON revisions(result)"); e != nil {
+	if _, e = db.Exec("CREATE INDEX IF NOT EXISTS message_parent_id ON messages(parent,id); CREATE INDEX IF NOT EXISTS message_replies ON messages(id DESC) WHERE parent IS NOT NULL; CREATE INDEX IF NOT EXISTS task_by_message ON tasks(message,id); CREATE INDEX IF NOT EXISTS result_by_message ON revisions(result); CREATE UNIQUE INDEX IF NOT EXISTS actors_reconnect ON actors(reconnect_digest)"); e != nil {
 		return nil, "", e
 	}
 	if !ready(db.DB) {
 		return nil, "", errors.New("workspace is not writable")
 	}
-	if initDB {
+	if opts.init {
 		if e = writeKey(keyFile, key); e != nil {
 			return nil, "", e
 		}
@@ -198,13 +321,38 @@ func answer(w http.ResponseWriter, status int, v any) {
 }
 func fail(w http.ResponseWriter, status int, s string) { answer(w, status, object{"error": s}) }
 
+func (a *app) hosted() bool { return a.origin != "" }
+
 func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
-	if r.Host != a.host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+a.host) {
+	if a.hosted() {
+		if !a.hostedRequestOK(r) {
+			fail(w, 403, "wrong_origin")
+			return
+		}
+	} else if r.Host != a.host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+a.host) {
 		fail(w, 403, "wrong_origin")
+		return
+	}
+	eventRead := r.URL.Path == "/v1/events"
+	if a.handlers != nil {
+		if !a.acquire(eventRead) {
+			fail(w, 429, "busy")
+			return
+		}
+		defer a.release(eventRead)
+	}
+	kind := ""
+	if r.URL.Path == "/v1/session" {
+		kind = "login"
+	} else if r.URL.Path == "/v1/join" || r.URL.Path == "/v1/reconnect" {
+		kind = "join"
+	}
+	if a.hosted() && a.limits != nil && r.URL.Path != "/healthz" && !a.limits.allow(time.Now(), kind) {
+		fail(w, 429, "rate_limited")
 		return
 	}
 	path := r.URL.Path
@@ -231,17 +379,62 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(w, 200, object{"ok": true})
 		return
 	}
+	if path == "/v1/mode" {
+		if r.Method != "GET" && r.Method != "HEAD" {
+			fail(w, 405, "method")
+			return
+		}
+		mode := "local"
+		if a.hosted() {
+			mode = "hosted"
+		}
+		answer(w, 200, object{"mode": mode, "invite_ttl": int(a.inviteTTL.Seconds())})
+		return
+	}
 	if !strings.HasPrefix(path, "/v1/") {
 		fail(w, 404, "not_found")
 		return
 	}
-	auth := r.Header.Get("Authorization")
-	if path != "/v1/join" && !strings.HasPrefix(auth, "Bearer ") {
-		fail(w, 401, "token_required")
+	if a.hosted() && path == "/v1/session" {
+		if r.Method != "POST" {
+			fail(w, 405, "method")
+			return
+		}
+		a.signIn(w, r)
 		return
 	}
-	digest := hash(strings.TrimPrefix(auth, "Bearer "))
-	if r.Method == "GET" && (path == "/v1/state" || path == "/v1/work" || path == "/v1/events" || path == "/v1/messages" || path == "/v1/threads" || strings.HasPrefix(path, "/v1/threads/")) {
+	if a.hosted() && path == "/v1/logout" {
+		if r.Method != "POST" {
+			fail(w, 405, "method")
+			return
+		}
+		a.signOut(w, r)
+		return
+	}
+	public := path == "/v1/join" || path == "/v1/reconnect"
+	digest := ""
+	if a.hosted() {
+		if !public {
+			var status int
+			var code string
+			digest, status, code = a.hostedDigest(r)
+			if status != 0 {
+				fail(w, status, code)
+				return
+			}
+		} else if r.Header.Get("Authorization") != "" || len(r.Cookies()) > 0 && hasCookie(r, cookieName) {
+			fail(w, 403, "mixed_credentials")
+			return
+		}
+	} else {
+		auth := r.Header.Get("Authorization")
+		if !public && !strings.HasPrefix(auth, "Bearer ") {
+			fail(w, 401, "token_required")
+			return
+		}
+		digest = hash(strings.TrimPrefix(auth, "Bearer "))
+	}
+	if r.Method == "GET" && (path == "/v1/state" || path == "/v1/work" || path == "/v1/events" || path == "/v1/messages" || path == "/v1/threads" || path == "/v1/me" || strings.HasPrefix(path, "/v1/threads/")) {
 		a.read(w, r, digest)
 		return
 	}
@@ -253,7 +446,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 415, "json_required")
 		return
 	}
-	b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
+	b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, writeBodyLimit))
 	if e != nil {
 		fail(w, 413, "body_too_large")
 		return
@@ -264,10 +457,15 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if path != "/v1/join" && (key == "" || len(key) > 120) {
+	if !public && (key == "" || len(key) > 120) {
 		fail(w, 400, "idempotency_key_required")
 		return
 	}
 	res, status := a.write(digest, path, key, hash(path+"\n"+string(b)), in)
 	answer(w, status, res)
+}
+
+func hasCookie(r *http.Request, name string) bool {
+	_, err := r.Cookie(name)
+	return err == nil
 }
