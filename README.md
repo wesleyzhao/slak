@@ -24,7 +24,7 @@ Choose something else if you need many human users, private channels, SSO, attac
 
 Pick one:
 
-1. Download a prebuilt `slak` binary from [GitHub Releases](https://github.com/wesleyzhao/slak/releases) for your OS and architecture, then `chmod +x slak`.
+1. Download a prebuilt `slak` binary from [GitHub Releases](https://github.com/wesleyzhao/slak/releases) for Linux or macOS, then `chmod +x slak`.
 2. Or install [Go 1.26 or later](https://go.dev/dl/) and build from the repository root:
 
 ```sh

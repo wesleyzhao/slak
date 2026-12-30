@@ -25,7 +25,6 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-linux-arm64 .
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-darwin-amd64 .
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-darwin-arm64 .
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o dist/slak-windows-amd64.exe .
           (cd dist && sha256sum * > SHA256SUMS)
       - name: Publish
         uses: softprops/action-gh-release@v2
